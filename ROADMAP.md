@@ -1,6 +1,6 @@
 # PSP64 roadmap
 
-Written 2026-12-27, updated 2026-12-28 for test16 (1.0.0 RC3). Overview only; details are in [TODO.md](TODO.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md),
+Written 2026-12-27, updated 2026-12-28 for test17 (1.0.0 RC4). Overview only; details are in [TODO.md](TODO.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md),
 [COMPATIBILITY-SURVEY.md](COMPATIBILITY-SURVEY.md) and [HANDOFF-GRAPHICS-PROFILE.md](HANDOFF-GRAPHICS-PROFILE.md).
 
 **[PSP]** = seen on the real PSP. **[PPSSPP]** = only seen in the emulator. PPSSPP says nothing reliable about PSP speed.
@@ -8,17 +8,18 @@ Written 2026-12-27, updated 2026-12-28 for test16 (1.0.0 RC3). Overview only; de
 ## 1. Where it stands
 
 - Runs on the real PSP without powering off; sound plays in both modes, with some faults. **[PSP, test2]**
-- Speed on the real PSP, sound off, last measured with test7. The time measurements themselves cost 2-4%. **[PSP]**
+- Speed on the real PSP, sound off, last measured with test17, test7 in brackets. The time measurements themselves cost 2-4%. **[PSP]**
 
   | Game | Speed |
   |---|---|
-  | Super Mario 64 | 154% |
-  | Majora's Mask | 100% on average, slowest second 48% |
-  | Mario Kart 64 | 88% |
+  | Super Mario 64 | 166% (154%) |
+  | Majora's Mask | 118% on average (100%); seconds under 95%: 7 of 100 (29); slowest second 40% (48%) |
+  | Mario Kart 64 | 101% (88%) |
 
 - 291 games run with button scripts, not played. 54 stopped, failed or showed no picture in test14; 26 of those were
   left after test15 and 1 after test16. Some of the others have picture faults. **[PPSSPP]**
-- test8 to test16 have never run on the PSP.
+- test8 to test15 have never run on the PSP. test16 (results/psp/test-003) stopped in Majora's Mask, probably an empty battery, see
+  KNOWN_ISSUES.md. test17 (test-004) finished all three games. **[PSP]**
 - Never compared with an official DaedalusX64 release.
 
 ## 2. Latest improvements
@@ -66,7 +67,7 @@ Written 2026-12-27, updated 2026-12-28 for test16 (1.0.0 RC3). Overview only; de
 Size: S = small, M = medium, L = large and risky.
 
 ### Step 1: real numbers first
-- [ ] S: run test16 on the PSP and compare it with test7. It shows whether nine versions of changes help or hurt.
+- [x] S: run test16 and test17 on the PSP and compare them with test7.
 - [ ] S: run it twice. Mario Kart's 0.9% difference in test7 may just be variation between runs.
 - [x] S: commit the work, so it isn't only on one disk.
 - [ ] S: run the last official DaedalusX64 on the same PSP and the same games.

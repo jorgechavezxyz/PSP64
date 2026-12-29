@@ -247,8 +247,12 @@ _DirectExitCheckCheckCount:
 #		  0	jal		_DirectExitUnlinked		<- $ra of the first
 #		  4	nop
 #		  8	.word	exit pc					<- $ra of the second
+#	The exit pc is read uncached. Code is written past the data cache, so a line kept from the time before the code
+#	buffer was last emptied still has an old exit pc: a PSP then goes on at the wrong place. PPSSPP has no such cache.
 _DirectExitEvent:
-	lw		$a1, 8($ra)
+	lui		$a1, 0x4000
+	or		$a1, $a1, $ra
+	lw		$a1, 8($a1)
 	or		$s0, $ra, $0
 	jal		CPU_HANDLE_COUNT_INTERRUPT
 	sw		$a1, _CurrentPC($fp)
@@ -261,7 +265,9 @@ _DirectExitEvent:
 	nop
 
 _DirectExitUnlinked:
-	lw		$a1, 0($ra)
+	lui		$a1, 0x4000
+	or		$a1, $a1, $ra
+	lw		$a1, 0($a1)
 	j		_ReturnFromDynaRec
 	sw		$a1, _CurrentPC($fp)
 

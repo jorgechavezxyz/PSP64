@@ -1,6 +1,12 @@
 # Known issues and findings (updated 2026-12-28)
 
-test2, test6 and test7 (2026-12-23 and 24) ran on a real PSP. Everything after test7 was only checked in emulators.
+test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) ran on a real PSP. The rest was only checked in emulators.
+
+- **Majora's Mask stopped once on the real PSP with test16 (= RC3), 2026-12-28; test17 played it to the end the same day.** The most
+  likely cause is an empty battery: 27% and not plugged in at the start of that run, 0% at the start of the next one (on the charger).
+  Not proven: test16 was not run again. test17 differs in two ways: a log line per second (`NZSE-trail.txt`), and a fix for
+  a hardware-only fault: `_DirectExitEvent` and `_DirectExitUnlinked` read the exit pc through the data cache, but code is written past
+  it. That fix is in RC4. If it happens again, look at the last lines of the trail.
 
 ## Open bugs
 - **Real PSP crash (2026-12-03, PSP-3000, ARK 5, extra RAM on): Super Mario 64 and Mario Kart 64 boot briefly, then

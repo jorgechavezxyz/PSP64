@@ -7,7 +7,7 @@ Overview and order of work: [ROADMAP.md](ROADMAP.md). Written 2026-12-23. Detail
 Speed (step 10) is now automatic, and test6 finished on the PSP on 2026-12-24 (results in `results/psp/test-001`). To repeat: copy `PSP64-Test` from `packages/PSP64-Test-test6.zip` to PSP/GAME, start it, wait 10-15
 minutes, send back `PSP64-Test/results/`. See [Tools/autotest/README.md](Tools/autotest/README.md).
 
-Use 1.0.0 RC3. Leave Audio off and headphones unplugged until step 4.
+Use 1.0.0 RC4. Leave Audio off and headphones unplugged until step 4.
 test2 ran well on the PSP on 2026-12-23 and sound played in both modes, with some faults; no exception.txt.
 
 - [ ] 1. The menu opens and the game list looks right.
@@ -63,8 +63,8 @@ Star Fox 64 97%, Mario Kart 64 93%, Majora's Mask 82% of full speed. In Majora, 
       Keeping registers across linked blocks would avoid it: a big change. (All exit code together is at most 40%; that
       count includes a few instructions per exit that rarely run.)
 - [x] Fog colour pass made cheaper: Majora takes 4.1% less time on the PSP (test7, `results/psp/test-002`).
-- [ ] Majora's dips (48-75% of full speed): compiled code is now kept across cache flushes (test8). Run test16 on the PSP
-      and compare with `results/psp/test-002`; see the last section of HANDOFF-GRAPHICS-PROFILE.md.
+- [ ] Majora's dips (48-75% of full speed): compiled code is now kept across cache flushes (test8). On the PSP with test17, 7 of 100
+      seconds are under 95% (29 with test7). Left: one second at 40%, 45% of it compiling (results/psp/test-004, second 48).
 
 Already done: link-time optimization, 333 MHz clock, CountPerOp 2 by default, idle-loop skipping.
 

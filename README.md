@@ -1,6 +1,6 @@
 # PSP64 1.0.0
 
-PSP64 is a Nintendo 64 emulator for PSP, based on DaedalusX64 and maintained by jorgechavezxyz. This is the first release line under the PSP64 name. Current version: 1.0.0 RC3, a pre-release. See [CHANGELOG.md](CHANGELOG.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+PSP64 is a Nintendo 64 emulator for PSP, based on DaedalusX64 and maintained by jorgechavezxyz. This is the first release line under the PSP64 name. Current version: 1.0.0 RC4, a pre-release. See [CHANGELOG.md](CHANGELOG.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 Copyright (C) 2026 jorgechavezxyz
 
@@ -45,4 +45,4 @@ PPSSPP runs the recompiler since 2026-12-03. No emulator results should be treat
 
 ## Current hardware status
 
-Development versions up to test7 (2026-12-24) ran on a real PSP. RC3 has later changes that were only checked in PPSSPP. Before a release, verify startup, menus, five minutes of play in three games, save-state save/load, synchronous and asynchronous audio, and the battery/clock header on a PSP 3000.
+An automatic test build with RC4's code (test17, 2026-12-28) ran three games on a real PSP with sound off: Super Mario 64 at 166% of full speed, Mario Kart 64 at 101% and Majora's Mask at 118%. The other games, the menus and sound were last checked in PPSSPP only or in older versions. Before a release, verify startup, menus, five minutes of play in three games, save-state save/load, synchronous and asynchronous audio, and the battery/clock header on a PSP 3000.

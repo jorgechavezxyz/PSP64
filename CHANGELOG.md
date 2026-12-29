@@ -4,6 +4,18 @@ Copyright (C) 2026 jorgechavezxyz
 
 This file records PSP64 work. PSP64 remains a GPL-2.0-or-later derivative; see [copying.txt](copying.txt) and keep all upstream notices.
 
+## PSP64 1.0.0 RC4 (pre-release, 2026-12-28)
+
+RC3 plus one fix. An automatic test build of the same code (test17) ran on a real PSP: Super Mario 64, Mario Kart 64 and Majora's
+Mask, with button scripts, sound off, 333 MHz. All three ran to the end.
+
+- Recompiler: the address where compiled code leaves for the next block is no longer read through the data cache. A PSP could read an
+  old one after the code buffer was emptied and reused, and go on at the wrong place. PPSSPP has no such cache. Not known
+  to have caused a crash.
+- Speed on the PSP, average of the measured stretch, full speed = 100% (test7 of 2026-12-24 in brackets):
+  Super Mario 64 166% (154%), Mario Kart 64 101% (88%), Majora's Mask 118% (100%).
+- Majora's Mask stopped once on the PSP with RC3's code, probably because the battery was empty; see KNOWN_ISSUES.md.
+
 ## PSP64 1.0.0 RC3 (pre-release, 2026-12-28)
 
 Everything since RC2 (ae451a23). Development versions up to test7 ran on a real PSP; later changes were only checked in PPSSPP.
@@ -149,4 +161,4 @@ Saves and files
 - Added private PPSSPP regression staging, per-shot VI logging, audio/save/watchdog evidence collection, and targeted game selection. The runner currently covers only the PPSSPP interpreter; the full Phase 0 gate is incomplete.
 - GoldenEye still returns to PPSSPP's home screen around VI 192 at PC `0x70000574` in the recorded diagnostic run. Its cause is unknown.
 
-RC2 was published as a pre-release on 2026-12-06. It powers off a real PSP a few seconds into a game; use RC3.
+RC2 was published as a pre-release on 2026-12-06. It powers off a real PSP a few seconds into a game; use RC4.

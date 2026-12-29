@@ -675,16 +675,20 @@ void AudioHLEState::SaveBuffer(u32 address) {
 void AudioHLEState::LoadBuffer(u16 dram_dst, u32 ram_src, u16 count) {
   if (count > 0) {
     // XXXX Masks look suspicious - trying to get around endian issues?
-    memmove(Buffer + (dram_dst & 0xFFFC), rdram + (ram_src & 0xfffffc),
-            (count + 3) & 0xFFFC);
+    const u32 dst(dram_dst & 0xFFFC), src(ram_src & 0xfffffc),
+        size((count + 3) & 0xFFFC);
+    if (dst + size <= sizeof(Buffer) && src + size <= MEMORY_8_MEG)
+      memmove(Buffer + dst, rdram + src, size);
   }
 }
 
 void AudioHLEState::SaveBuffer(u32 ram_dst, u16 dmem_src, u16 count) {
   if (count > 0) {
     // XXXX Masks look suspicious - trying to get around endian issues?
-    memmove(rdram + (ram_dst & 0xfffffc), Buffer + (dmem_src & 0xFFFC),
-            (count + 3) & 0xFFFC);
+    const u32 dst(ram_dst & 0xfffffc), src(dmem_src & 0xFFFC),
+        size((count + 3) & 0xFFFC);
+    if (src + size <= sizeof(Buffer) && dst + size <= MEMORY_8_MEG)
+      memmove(rdram + dst, Buffer + src, size);
   }
 }
 
@@ -731,7 +735,7 @@ void AudioHLEState::DmemMove(u32 dst, u32 src, u16 count) {
 }
 
 void AudioHLEState::LoadADPCM(u32 address, u16 count) {
-  u32 loops(count / 16);
+  u32 loops(std::min<u32>(count / 16, ADPCMTable.size() / 8));
 
   const u16 *table((const u16 *)(rdram + address));
   for (u32 x = 0; x < loops; x++) {

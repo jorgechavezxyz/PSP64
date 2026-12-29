@@ -306,7 +306,10 @@ void DLParser_GBI1_DL( MicroCodeCommand command )
 
 
 	if( command.dlist.param == G_DL_PUSH )
+	{
+		if( gDlistStackPointer >= MAX_DL_STACK_SIZE - 1 )	return;
 		gDlistStackPointer++;
+	}
 
 	gDlistStack.address[gDlistStackPointer] = address;
 }

@@ -122,7 +122,7 @@ void DLParser_GBI0_Vtx_DKR( MicroCodeCommand command )
 void DLParser_DLInMem( MicroCodeCommand command )
 {
 	u32 address = RDPSegAddr(command.inst.cmd1);
-	if (address == 0 || !IsAddressValid(address, 8, "DLInMem"))
+	if (address == 0 || !IsAddressValid(address, 8, "DLInMem") || gDlistStackPointer >= MAX_DL_STACK_SIZE - 1)
 		return;
 
 	gDlistStackPointer++;

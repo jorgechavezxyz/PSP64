@@ -290,7 +290,7 @@ void DLParser_GBI2_MoveMem( MicroCodeCommand command )
 void DLParser_GBI2_DL_Count( MicroCodeCommand command )
 {
 	u32 address = RDPSegAddr(command.inst.cmd1);
-	if (address == 0 || !IsAddressValid(address, 8, "DL_Count"))
+	if (address == 0 || !IsAddressValid(address, 8, "DL_Count") || gDlistStackPointer >= MAX_DL_STACK_SIZE - 1)
 		return;
 
 	gDlistStackPointer++;

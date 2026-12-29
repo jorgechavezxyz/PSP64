@@ -7,7 +7,7 @@ Overview and order of work: [ROADMAP.md](ROADMAP.md). Written 2026-12-23. Detail
 Speed (step 10) is now automatic, and test6 finished on the PSP on 2026-12-24 (results in `results/psp/test-001`). To repeat: copy `PSP64-Test` from `packages/PSP64-Test-test6.zip` to PSP/GAME, start it, wait 10-15
 minutes, send back `PSP64-Test/results/`. See [Tools/autotest/README.md](Tools/autotest/README.md).
 
-Use 1.0.0 RC4. Leave Audio off and headphones unplugged until step 4.
+Use 1.0.0 RC5. Leave Audio off and headphones unplugged until step 4.
 test2 ran well on the PSP on 2026-12-23 and sound played in both modes, with some faults; no exception.txt.
 
 - [ ] 1. The menu opens and the game list looks right.
@@ -65,6 +65,7 @@ Star Fox 64 97%, Mario Kart 64 93%, Majora's Mask 82% of full speed. In Majora, 
 - [x] Fog colour pass made cheaper: Majora takes 4.1% less time on the PSP (test7, `results/psp/test-002`).
 - [ ] Majora's dips (48-75% of full speed): compiled code is now kept across cache flushes (test8). On the PSP with test17, 7 of 100
       seconds are under 95% (29 with test7). Left: one second at 40%, 45% of it compiling (results/psp/test-004, second 48).
+      test18 removes only the oldest compiled code: 25-27% in PPSSPP. Measure on the PSP.
 
 Already done: link-time optimization, 333 MHz clock, CountPerOp 2 by default, idle-loop skipping.
 
@@ -74,7 +75,7 @@ Survey of all 291 games (test14, PPSSPP, paused): see COMPATIBILITY-SURVEY.md.
 
 - [x] 30 games that got further with the interpreter than with the recompiler: 26 now run on (test15, PPSSPP only, not played).
 - [x] 25 of the 26 other failing games run on (test16, PPSSPP only, not played). Banjo-Tooie's compiling fixed.
-- [ ] Indiana Jones crashes at about VI 6150: a jump to 023ec05c.
+- [x] Indiana Jones crashed at about VI 6150: fixed in test18 (PPSSPP).
 - [ ] Dr. Mario 64: garbage background during play (needs drawn pictures written back to N64 memory).
 - [ ] World Driver Championship, WLS 2000, Forsaken, Rogue Squadron, Naboo, WCW/nWo Revenge, Second Attack: look at real play.
 - [ ] Rerun the games with scrambled text (survey, section 7) with test16's palette fix.
@@ -91,7 +92,7 @@ Survey of all 291 games (test14, PPSSPP, paused): see COMPATIBILITY-SURVEY.md.
 - [x] 1080 Snowboarding: logo and legal text were vertical stripes (test13, PPSSPP).
 - [ ] GoldenEye: black patches in the gun barrel scene.
 - [ ] Resident Evil 2: the intro movie is decoded but never shown.
-- [ ] Battle for Naboo: check the picture (gold blocks on black after the story text).
+- [x] Battle for Naboo: gold blocks on black after the story text: missing textures, fixed in test20.
 - [ ] Gauntlet Legends: confirm that buttons work with the recompiler.
 
 ## 5. Later

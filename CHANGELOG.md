@@ -4,6 +4,33 @@ Copyright (C) 2026 jorgechavezxyz
 
 This file records PSP64 work. PSP64 remains a GPL-2.0-or-later derivative; see [copying.txt](copying.txt) and keep all upstream notices.
 
+## PSP64 1.0.0 RC5 (pre-release, 2026-12-29)
+
+Test builds: test18; test20 (fog, Factor 5 textures); test22 (Blast Corps, all of RC5).
+
+Checked in PPSSPP only, not yet on a PSP.
+
+- Indiana Jones no longer stops at about VI 6150. A TLB exception in an instruction that compiled code leaves to the interpreter
+  (LDC1, SWL, ...) did not end the compiled block, so the rest of the block ran twice.
+- Majora's Mask: when the buffer for compiled code is full, only the oldest part is removed, not all of it. In the slowest second
+  compiling took 45% of the time, now 25-27%.
+- LDC1, SDC1 and pairs of SWC1 are compiled. They went to the interpreter, in some games over 3,000 times per VI.
+- Pictures made of several passes are added up. Only the last pass was visible: Mystical Ninja's logo was black, Tony Hawk 2 and Mischief Makers' title were too dark.
+- Blast Corps no longer loses its trucks and pieces of the ground in every other picture (test22). Some of its lists start with a few
+  leftover triangles, so the last picture looked new and was shown again, in the middle of the next one. This was in RC4 too.
+- Indiana Jones and Battle for Naboo have their textures (test20): these games switch textures on with a 2, and only a 1 counted. Before,
+  nearly everything was drawn in plain colours.
+- Fog (test20):
+  - Scenery with fog that failed the alpha test is drawn again: trees in Mario Golf and 1080 Snowboarding, stairs in GoldenEye, rooms in
+    DOOM 64. For combiners the PSP can't do exactly, the fog amount was taken for the transparency.
+  - Rectangles no longer switch fog off for what follows them.
+  - The fog colour is drawn only if the game's blender mixes it in. Turok 2's intro has no fog now: the game asks for none there.
+  - Blenders that don't read the picture are opaque.
+- The fog colour's alpha is kept (Bomberman 64: beams in the intro).
+- From an audit of the source, no visible effect in the 48 test games: an exception comes before an interrupt; copy and clear functions
+  leave mapped addresses to the game; compiled SB/SH raise the store's TLB exception; a loaded savestate leaves compiled code; range checks for nested
+  display lists, audio buffers and tiles; the right edge in the depth buffer clear.
+
 ## PSP64 1.0.0 RC4 (pre-release, 2026-12-28)
 
 RC3 plus one fix. An automatic test build of the same code (test17) ran on a real PSP: Super Mario 64, Mario Kart 64 and Majora's

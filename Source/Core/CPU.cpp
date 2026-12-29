@@ -463,6 +463,7 @@ bool CPU_RomOpen()
 
 	// Clear event list:
 	CPU_ResetEventList();
+	DMA_PI_ForgetCartWrite();
 
 #ifdef DAEDALUS_BREAKPOINTS_ENABLED
 	g_BreakPoints.clear();
@@ -579,6 +580,8 @@ static void HandleSaveStateOperationOnVerticalBlank()
 		if (SaveState_LoadFromFile( gSaveStateFilename ))
 		{
 			CPU_ResetFragmentCache();
+			DMA_PI_ForgetCartWrite();
+			gCPUState.AddJob( CPU_CHANGE_CORE );		// Compiled code must not go on with the new registers
 			gSaveStateOperation = SSO_NONE;
 		}
 		else if (SaveState_GetRomID( gSaveStateFilename ) == g_ROM.mRomID)
@@ -982,15 +985,17 @@ bool CPU_CheckStuffToDo()
     }
 
     // Process Interrupts/Exceptions on a priority basis using a switch statement
-		if( gCPUState.GetStuffToDo() & CPU_CHECK_INTERRUPTS )
-		{
-			R4300_Handle_Interrupt();
-			gCPUState.ClearJob( CPU_CHECK_INTERRUPTS );
-		}
-		else if( gCPUState.GetStuffToDo() & CPU_CHECK_EXCEPTIONS )
+		// The exception first: it belongs to an instruction that has not been completed. The interrupt would overwrite its
+		// cause and return behind it. It has to wait now, until ERET clears Status.EXL and looks at interrupts again.
+		if( gCPUState.GetStuffToDo() & CPU_CHECK_EXCEPTIONS )
 		{
 			R4300_Handle_Exception();
 			gCPUState.ClearJob( CPU_CHECK_EXCEPTIONS );
+		}
+		else if( gCPUState.GetStuffToDo() & CPU_CHECK_INTERRUPTS )
+		{
+			R4300_Handle_Interrupt();
+			gCPUState.ClearJob( CPU_CHECK_INTERRUPTS );
 		}
 		else if( gCPUState.GetStuffToDo() & CPU_CHANGE_CORE )
 		{

@@ -1,4 +1,4 @@
-# Known issues and findings (updated 2026-12-28)
+# Known issues and findings (updated 2026-12-29)
 
 test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) ran on a real PSP. The rest was only checked in emulators.
 
@@ -41,7 +41,7 @@ test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) ran on a real PSP
 - A "corrupt spiky Mario head" seen once with the dynarec turned out to be SM64's own idle face animation
   (head turned, nose/cap stretched, sparkle stars): the interpreter shows the same poses over a longer run.
   Dynarec and interpreter reach a given animation frame at different VIs, so compare series, not one shot.
-- Factor 5 graphics: Naboo reaches its title and story text (gold blocks on black there, unchecked). Rogue Squadron reaches chapter 1's text.
+- Factor 5 graphics: Naboo reaches its title and story text (the gold blocks there were missing textures, fixed in test20). Rogue Squadron reaches chapter 1's text.
 - Resident Evil 2 (2026-12-03, 3b9be6e5 + f995f13f): video ucodes are ported and routed by ucode checksum; the resize
   ucode (0x450f) produces a correct 436-wide screen in RDRAM, which the game copies with a 512-wide S2DEX BgCopy used as
   a linear memcpy. Drawing that copy at the VI width makes the legal screen readable in PPSSPP (was sheared noise).
@@ -102,7 +102,12 @@ test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) ran on a real PSP
   - Clip areas not centred on the screen were drawn upside down on the PSP from 27293170 (2025-06-21) to test11. Fixed in test12.
 
 - Open on 2026-12-28 (PPSSPP only):
-  - Indiana Jones crashes at about VI 6150, after the newspapers: a jump to garbage (023ec05c). Cause unknown.
+  - Turok 2's intro lost its fog in test20. Its blender mode (0c19) asks for none, but it was not compared with a real N64.
+  - AI_LEN reads as the length last written, not as what is left. With the real value GoldenEye drew 31 pictures instead of 64 in the
+    measured stretch and Rayman 2 3 instead of 30. Tried and withdrawn.
+  - Texture memory that a game changes in place can stay old on the screen (`gCheckTextureHashFrequency` is 0 on the PSP).
+  - More than 320 indices in one batch of triangles are dropped. Not seen in the 48 test games.
+  - `crc=` in the results of the automatic test is the ROM's own checksum, not one of the picture. Compare the PNG files.
   - Dr. Mario 64: the background during play is garbage. The game draws it once and copies it from N64 memory; PSP64 never
     writes drawn pictures back there. Mario Golf's page-turn has the same cause.
   - All-Star Baseball games: some text shows as blocks. Top Gear Hyper-Bike: black ground and garbled textures at times.

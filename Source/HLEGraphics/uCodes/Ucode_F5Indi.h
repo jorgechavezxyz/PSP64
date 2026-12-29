@@ -590,7 +590,10 @@ void DLParser_F5Indi_ClearGeometryMode( MicroCodeCommand command )
 
 void DLParser_F5Indi_Texture( MicroCodeCommand command )
 {
-	DLParser_GBI1_Texture( command );
+	// These games switch textures on with a 2, not with a 1 (GLideN64: the whole byte)
+	MicroCodeCommand texture = command;
+	texture.texture.enable_gbi0 = ( command.inst.cmd0 & 0xFF ) != 0;
+	DLParser_GBI1_Texture( texture );
 	F5_DmemW32(0x148, command.inst.cmd0);
 	const u32 V0 = (gGeometryMode._u32 ^ command.inst.cmd0) & 2;
 	gGeometryMode._u32 ^= V0;

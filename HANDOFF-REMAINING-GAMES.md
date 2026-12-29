@@ -8,7 +8,7 @@
 >   Gauntlet Legends, Mia Hamm Soccer.
 > - Menus or intro only: Bomberman 64 Second Attack, Forsaken (title), Rogue Squadron (chapter 1 text), WCW/nWo Revenge,
 >   Battle for Naboo, Michael Owen's WLS 2000, World Driver Championship.
-> - **Still fails: Indiana Jones**, about VI 6150, after the newspapers: jump to 023ec05c, then no tasks. The address differs from run to run. Gauntlet Legends (8.9 ms per VI) and Naboo (5.4 ms) are still slow.
+> - **Indiana Jones (fixed in test18, see CHANGELOG.md)** stopped at about VI 6150, after the newspapers: jump to 023ec05c, then no tasks. The address differs from run to run. Gauntlet Legends (8.9 ms per VI) and Naboo (5.4 ms) are still slow.
 > - Picture faults left: Dr. Mario 64's background is garbage (drawn once into 214e00, 328 wide, at VI 2627; PSP64 never writes drawn
 >   pictures back to N64 memory), some text as blocks in the All-Star Baseball games, black ground in Hyper-Bike, stripes in NBA Jam.
 > - Banjo-Tooie: 21399 -> 4787 us per VI in the 48-game run (test14 was 17311).

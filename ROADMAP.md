@@ -1,6 +1,6 @@
 # PSP64 roadmap
 
-Written 2026-12-27, updated 2026-12-28 for test17 (1.0.0 RC4). Overview only; details are in [TODO.md](TODO.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md),
+Written 2026-12-27, updated 2026-12-29 for test22 (1.0.0 RC5). Overview only; details are in [TODO.md](TODO.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md),
 [COMPATIBILITY-SURVEY.md](COMPATIBILITY-SURVEY.md) and [HANDOFF-GRAPHICS-PROFILE.md](HANDOFF-GRAPHICS-PROFILE.md).
 
 **[PSP]** = seen on the real PSP. **[PPSSPP]** = only seen in the emulator. PPSSPP says nothing reliable about PSP speed.
@@ -46,7 +46,7 @@ Written 2026-12-27, updated 2026-12-28 for test17 (1.0.0 RC4). Overview only; de
 - [ ] Savestates leave out pending PI/SI/SP/DP events, so a load can hang a game.
 
 ### Games that fail
-- [ ] Indiana Jones: crashes at about VI 6150. Findings per game: [HANDOFF-REMAINING-GAMES.md](HANDOFF-REMAINING-GAMES.md)
+- [x] Indiana Jones crashed at about VI 6150: fixed in test18 (PPSSPP).
 - [ ] Killer Instinct Gold sometimes freezes in its demo.
 - [ ] Seven games were only seen in intros or menus: Forsaken, Rogue Squadron, Battle for Naboo, World Driver Championship,
       Michael Owen's WLS 2000, WCW/nWo Revenge, Bomberman 64 Second Attack.
@@ -83,6 +83,10 @@ Size: S = small, M = medium, L = large and risky.
       Mario Kart and Majora. Largest known target, and what Mario Kart needs most.
 - [x] Compile TLB-mapped code in Gauntlet Legends, Indiana Jones and Naboo (test16). They are still slow: profile them.
 - [ ] M: keep doubles compiled when a game switches FPU mode (Perfect Dark, Conker, Donkey Kong 64).
+- [x] Remove only the oldest compiled code when the buffer is full (test18). Measure Majora on the PSP.
+- [x] Compile LDC1/SDC1 and pairs of SWC1 (test18).
+- [ ] M: fog with the graphics chip instead of a second pass (estimate: 3-4% in Majora). The amounts are right since test20.
+- [ ] L, very risky: build display lists on the Media Engine.
 - [ ] M: cheaper render state: 4-5% of all time in all three test games, so that is the most it can save.
 - [ ] S: count TLB lookup misses in GoldenEye and Perfect Dark; add a small cache only if it pays.
 - [ ] S: confirm the Media Engine. Sound on the main CPU costs roughly 5-8% in PPSSPP.

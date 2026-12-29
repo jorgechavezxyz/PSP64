@@ -295,6 +295,7 @@ void BaseRenderer::UpdateScreenImages()
 
 	mPreviousImage = presents == 1 ? mScreenImage : kNoImage;
 	mScreenImage = kNoImage;
+	mDrawImageShown = ( Memory_VI_GetRegister( VI_ORIGIN_REG ) & 0x00FFFFFF ) - mDrawImage < 0x2000;	// The VI starts a few lines in
 	mLastPresent = gNumPresents;
 }
 
@@ -488,7 +489,7 @@ bool BaseRenderer::TestVerts(u32 v0, u32 vn) const
 			return true;
 	}
 
-	return false;
+	return flags == 0;		// Also for a single vertex
 }
 
 //*****************************************************************************
@@ -1657,7 +1658,7 @@ void BaseRenderer::UpdateTileSnapshots( u32 tile_idx )
 	if ( g_ROM.LOAD_T1_HACK & !gRDPOtherMode.text_lod )
 	{
 		// LOD is disabled - use two textures
-		UpdateTileSnapshot( 1, tile_idx + 1 );
+		UpdateTileSnapshot( 1, ( tile_idx + 1 ) & 7 );
 	}
 #elif defined(DAEDALUS_GL) || defined(RDP_USE_TEXEL1) || defined(DAEDALUS_CTR) || defined(DAEDALUS_GLES)
 // FIXME(strmnnrmn): What's RDP_USE_TEXEL1? Can we remove it?

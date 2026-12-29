@@ -259,6 +259,14 @@ void CFragmentCache::InsertFragment( CFragment * p_fragment )
 
 	// The patch list is kept: ParkAll() and Unpark() need it to link the fragment again
 
+	if( p_fragment->GetBlockNumber() == 0 )		// New: its block is the last one written
+	{
+		SCodeBlock	block { p_fragment, {} };
+		mpCodeBufferManager->GetLastBlock( block.Start );
+		mBlocks.push_back( block );
+		p_fragment->SetBlockNumber( mFirstBlockNumber + mBlocks.size() - 1 );
+	}
+
 	// For simulation only
 	p_fragment->SetCache( this );
 
@@ -320,6 +328,9 @@ void CFragmentCache::Clear()
 
 	mCacheCoverage.Reset();
 
+	mBlocks.clear();
+	mFirstBlockNumber = 1;
+	mBlocksReused = false;
 	mpCodeBufferManager->Reset();
 }
 
@@ -413,14 +424,14 @@ bool CFragmentCache::ParkAll()
 		}
 		if( !entry.Fragment->CanCheckSource() )
 		{
-			delete entry.Fragment;
+			DeleteFragment( entry.Fragment );
 			continue;
 		}
 		for( ; old_it != mParked.end() && old_it->Address <= entry.Address; ++old_it )
 		{
 			if( old_it->Fragment == nullptr )				continue;
 			if( old_it->Address == entry.Address && !entry.Fragment->IsMapped() )
-				delete old_it->Fragment;		// Replaced by a newer one. Of mapped code keep all: overlays take turns
+				DeleteFragment( old_it->Fragment );		// Replaced by a newer one. Of mapped code keep all: overlays take turns
 			else											parked.push_back( *old_it );
 		}
 		parked.push_back( entry );
@@ -475,7 +486,7 @@ CFragment * CFragmentCache::Unpark( u32 address )
 		{
 			gBenchParkedStale++;
 			if( p_fragment->IsMapped() )	continue;		// Its overlay may come back
-			delete p_fragment;		// Its code stays in the code buffer (dead) until the next full flush
+			DeleteFragment( p_fragment );		// Its code stays in the code buffer (dead) until its turn comes in EvictOldest()
 		}
 		it->Fragment = nullptr;
 		--mParkedCount;
@@ -581,7 +592,7 @@ u32 CFragmentCache::ParkRange( u32 address, u32 length )
 	return addresses.size();
 }
 
-void CFragmentCache::ParkAddresses( const std::vector< u32 > & addresses )
+CFragmentCache::FragmentVec CFragmentCache::RemoveActive( const std::vector< u32 > & addresses )
 {
 	SortFragments();
 	FragmentVec	stale;
@@ -623,12 +634,18 @@ void CFragmentCache::ParkAddresses( const std::vector< u32 > & addresses )
 	mCachedFragmentAddress = 0;
 	mpCachedFragment = nullptr;
 	IndirectExitMap_ForgetTargets();
+	return stale;
+}
+
+void CFragmentCache::ParkAddresses( const std::vector< u32 > & addresses )
+{
+	FragmentVec	stale( RemoveActive( addresses ) );
 
 	// Code that can't be compared can't be put back either
-	stale.erase( std::remove_if( stale.begin(), stale.end(), []( const SFragmentEntry & entry )
+	stale.erase( std::remove_if( stale.begin(), stale.end(), [ this ]( const SFragmentEntry & entry )
 	{
 		if( entry.Fragment->CanCheckSource() )	return false;
-		delete entry.Fragment;
+		DeleteFragment( entry.Fragment );
 		return true;
 	} ), stale.end() );
 
@@ -645,6 +662,86 @@ void CFragmentCache::ParkAddresses( const std::vector< u32 > & addresses )
 	parked.insert( parked.end(), new_it, stale.cend() );
 	mParked.swap( parked );
 	mParkedCount = mParked.size();
+}
+
+void CFragmentCache::DeleteFragment( CFragment * p_fragment )
+{
+	mBlocks[ p_fragment->GetBlockNumber() - mFirstBlockNumber ].Fragment = nullptr;
+	delete p_fragment;
+}
+
+//*************************************************************************************
+//	Called at a safe point. Majora's Mask fills the code buffer after some minutes. Throwing everything away then
+//	made it compile 5000 fragments again within two seconds, at less than half speed. The buffer is a ring instead:
+//	what is still in use of the oldest code is compiled again a little at a time.
+//*************************************************************************************
+bool CFragmentCache::EvictOldest( u32 max_fragments )
+{
+	static const u32	kExtra = 64 * 1024;		// At a time: every call has to go through the whole list once
+
+	if( !mpCodeBufferManager->CanReuse() )	return false;
+
+	// The replacements of OS functions are written first and never go away
+	if( !mBlocksReused )
+	{
+		u32		end[2];
+		bool	any( false );
+		while( !mBlocks.empty() && mBlocks.front().Fragment != nullptr && mBlocks.front().Fragment->IsPatch() )
+		{
+			mBlocks.pop_front();
+			++mFirstBlockNumber;
+			any = true;
+		}
+		if( any )
+		{
+			if( !mBlocks.empty() )	std::copy( mBlocks.front().Start, mBlocks.front().Start + 2, end );
+			else					mpCodeBufferManager->GetEnd( end );
+			mpCodeBufferManager->KeepUpTo( end );
+		}
+		mBlocksReused = true;
+	}
+
+	const u32				goal( max_fragments - std::min< u32 >( max_fragments, 128 ) );
+	std::vector< u32 >		addresses;
+	std::vector< CFragment * >	evicted;
+	while( GetTotalSize() - evicted.size() > goal || !mpCodeBufferManager->MakeRoom( mBlocks.empty() ? nullptr : mBlocks.front().Start, kExtra ) )
+	{
+		if( mBlocks.empty() )	break;
+		CFragment *	p_fragment( mBlocks.front().Fragment );
+		if( p_fragment != nullptr )
+		{
+			if( p_fragment->IsPatch() )	return false;		// Installed later than the others
+			evicted.push_back( p_fragment );
+		}
+		mBlocks.pop_front();
+		++mFirstBlockNumber;
+	}
+
+	for( const CFragment * p_fragment : evicted )
+	{
+		const u32	address( p_fragment->GetEntryAddress() );
+		if( FindFragment( address ) == p_fragment )
+		{
+			addresses.push_back( address );
+			continue;
+		}
+		for( FragmentVec::iterator it = std::lower_bound( mParked.begin(), mParked.end(), SFragmentEntry( address, nullptr ) );
+			 it != mParked.end() && it->Address == address; ++it )
+		{
+			if( it->Fragment != p_fragment )	continue;
+			it->Fragment = nullptr;
+			--mParkedCount;
+			break;
+		}
+	}
+	if( mParkedCount == 0 )	mParked.clear();
+	if( !addresses.empty() )
+	{
+		std::sort( addresses.begin(), addresses.end() );
+		RemoveActive( addresses );
+	}
+	for( CFragment * p_fragment : evicted )	delete p_fragment;
+	return true;
 }
 
 void CFragmentCache::AddMapped( const CFragment * p_fragment )
@@ -701,9 +798,9 @@ bool CFragmentCache::HasStaleMappedCode( u32 start, u32 end ) const
 	return VisitMapped( start, end, [&]( const CFragment * p_fragment ) { return p_fragment->HasMappedCode( start, end, true ); } );
 }
 
-bool CFragmentCache::IsCodeBufferNearlyFull() const
+bool CFragmentCache::NeedsRoom( u32 max_fragments ) const
 {
-	return mpCodeBufferManager != nullptr && mpCodeBufferManager->IsNearlyFull();
+	return GetTotalSize() > max_fragments || !mpCodeBufferManager->MakeRoom( mBlocks.empty() ? nullptr : mBlocks.front().Start, 0 );
 }
 
 //*************************************************************************************
@@ -758,8 +855,8 @@ u32 CFragmentCache::InvalidateRange( u32 address, u32 length )
 		mInputLength -= std::min( mInputLength, p_fragment->GetInputLength() );
 		mOutputLength -= std::min( mOutputLength, p_fragment->GetOutputLength() );
 
-		// Its code stays in the code buffer (dead) until the next full flush.
-		delete p_fragment;
+		// Its code stays in the code buffer (dead) until its turn comes in EvictOldest().
+		DeleteFragment( p_fragment );
 		it = mFragments.erase( it );
 		--mSortedCount;
 		++removed;

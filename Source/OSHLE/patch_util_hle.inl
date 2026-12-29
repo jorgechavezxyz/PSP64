@@ -1,5 +1,13 @@
 #define TEST_DISABLE_UTIL_FUNCS //DAEDALUS_PROFILE(__FUNCTION__);
 
+// Mapped pages needn't follow each other in RAM and can be missing, and only a part of the ROM is in memory: there the
+// game's own code has to do it.
+static bool IsPlainRam( u32 address, u32 len )
+{
+	const u32 offset = address & 0x1FFFFFFF;
+	return ( address & 0xC0000000 ) == 0x80000000 && offset < gRamSize && len <= gRamSize - offset;
+}
+
 
 u32 Patch___osAtomicDec()
 {
@@ -32,6 +40,9 @@ TEST_DISABLE_UTIL_FUNCS
 	u32 dst = gGPR[REG_a0]._u32_0;
 	u32 src = gGPR[REG_a1]._u32_0;
 	u32 len = gGPR[REG_a2]._u32_0;
+
+	if (len != 0 && !(IsPlainRam(dst, len) && IsPlainRam(src, len)))
+		return PATCH_RET_NOT_PROCESSED0(memcpy);
 
 	// Set return val here (return dest)
 	gGPR[REG_v0]._s64 = (s64)gGPR[REG_a0]._s32_0;
@@ -68,6 +79,8 @@ u32 Patch_strlen()
 {
 TEST_DISABLE_UTIL_FUNCS
 	u32 string = gGPR[REG_a0]._u32_0;
+	if (!IsPlainRam(string, 1))
+		return PATCH_RET_NOT_PROCESSED0(strlen);
 	const u8 *psrc = (const u8*)ReadAddress(string);
 	const u8 *start = psrc;
 
@@ -88,6 +101,9 @@ TEST_DISABLE_UTIL_FUNCS
 	u32 string = gGPR[REG_a0]._u32_0;
 	u8 MatchChar = (u8)(gGPR[REG_a1]._u32_0 & 0xFF);
 	u32 MatchAddr = 0;
+
+	if (!IsPlainRam(string, 1))
+		return PATCH_RET_NOT_PROCESSED0(strchr);
 
 	u8 *start = (u8*)ReadAddress(string);
 	u8 *psrc = start;
@@ -144,6 +160,9 @@ TEST_DISABLE_UTIL_FUNCS
 	u32 dst = gGPR[REG_a1]._u32_0;
 	u32 len = gGPR[REG_a2]._u32_0;
 
+	if (len != 0 && !(IsPlainRam(dst, len) && IsPlainRam(src, len)))
+		return PATCH_RET_NOT_PROCESSED0(bcopy);
+
 	// Set return val here (return dest)
 	gGPR[REG_v0]._s64 = (s64)gGPR[REG_a1]._s32_0;
 
@@ -193,6 +212,9 @@ u32 Patch_bzero()
 {
 	u32 dst = gGPR[REG_a0]._u32_0;
 	u32 len = gGPR[REG_a1]._u32_0;
+
+	if (len != 0 && !IsPlainRam(dst, len))
+		return PATCH_RET_NOT_PROCESSED0(bzero);
 
 	u8* dst8 = (u8*)ReadAddress(dst);
 

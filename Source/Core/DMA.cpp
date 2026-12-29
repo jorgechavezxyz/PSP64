@@ -578,6 +578,13 @@ void DMA_PI_CartRead()
 		Memory_PI_ClrRegisterBits(PI_STATUS_REG, PI_STATUS_IO_BUSY);
 }
 
+// A new game or a loaded state has its own events
+void DMA_PI_ForgetCartWrite()
+{
+	gPIEventIsCartWrite = false;
+	RomBuffer::ClearRomValue();
+}
+
 // CPU_EVENT_PI: end of a cart write latch or of a DMA
 void DMA_PI_OnEvent()
 {

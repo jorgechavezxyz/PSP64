@@ -35,9 +35,16 @@ public:
 
 	virtual	std::shared_ptr<CCodeGenerator>		StartNewBlock() = 0;
 	virtual	u32						FinaliseCurrentBlock() = 0;
-	// True when little space is left, so the fragment cache should be flushed (code is never
-	// freed individually; selectively invalidated fragments leave dead code behind).
+	// True when little space is left behind the last block
 	virtual bool					IsNearlyFull() const		{ return false; }
+
+	// Reusing the oldest code: see CFragmentCache::EvictOldest. Positions are the start of a block in each of the two buffers.
+	virtual void					GetLastBlock( u32 start[2] ) const		{ start[0] = start[1] = 0; }
+	virtual void					GetEnd( u32 end[2] ) const				{ end[0] = end[1] = 0; }
+	virtual void					KeepUpTo( const u32 end[2] [[maybe_unused]] ) {}		// Never write below this until Reset()
+	// Is there room for a block, plus extra bytes, without touching anything from the oldest block (null: none) on?
+	virtual bool					MakeRoom( const u32 * p_oldest [[maybe_unused]], u32 extra [[maybe_unused]] ) { return !IsNearlyFull(); }
+	virtual bool					CanReuse() const						{ return false; }
 
 public:
 	static	std::shared_ptr<CCodeBufferManager>	Create();

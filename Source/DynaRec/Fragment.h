@@ -102,6 +102,10 @@ public:
 
 		const FragmentPatchList &	GetPatchList() const		{ return mPatchList; }
 
+		// Its number in the order in which code was written, from 1. See CFragmentCache::EvictOldest
+		u32			GetBlockNumber() const						{ return mBlockNumber; }
+		void		SetBlockNumber( u32 number )				{ mBlockNumber = number; }
+
 #ifdef FRAGMENT_RETAIN_ADDITIONAL_INFO
 		u32			GetHitCount() const							{ return mHitCount; }
 		u32			GetCyclesExecuted() const					{ return mHitCount * mOutputLength / 4; }
@@ -136,6 +140,7 @@ private:
 		bool							mCanCheckSource {false};
 		bool							mIsMapped {false};
 		bool							mIsPatch {false};
+		u32								mBlockNumber {0};
 
 		std::vector< SFragmentPatchDetails >	mPatchList;
 

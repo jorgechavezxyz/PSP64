@@ -291,9 +291,13 @@ RendererPSP::SBlendStateEntry RendererPSP::LookupBlendState( u64 mux, bool two_c
 	// Top 8 bits are never set - use the very top one to differentiate between 1/2 cycles
 	key._u32_1 |= (two_cycles << 31);
 
+	if( key._u64 == mLastBlendKey )	return mLastBlendState;		// Mostly the same as for the last triangles
+	mLastBlendKey = key._u64;
+
 	BlendStatesMap::const_iterator	it( mBlendStatesMap.find( key._u64 ) );
 	if( it != mBlendStatesMap.end() )
 	{
+		mLastBlendState = it->second;
 		return it->second;
 	}
 
@@ -320,6 +324,7 @@ RendererPSP::SBlendStateEntry RendererPSP::LookupBlendState( u64 mux, bool two_c
 
 	//Add blend mode to the Blend States Map
 	mBlendStatesMap[ key._u64 ] = entry;
+	mLastBlendState = entry;
 
 	return entry;
 }
@@ -350,7 +355,7 @@ void RendererPSP::RenderTriangles( DaedalusVtx * p_vertices, u32 num_vertices, b
 		const bool use_texture1 = gRDPOtherMode.cycle_type == CYCLE_2CYCLE && IsTexture1Blend( mMux );
 		UpdateTileSnapshots( use_texture1 ? ( mTextureTile + 1 ) & 7 : mTextureTile );
 
-		const std::shared_ptr<CNativeTexture> texture = mBoundTexture[0];
+		const std::shared_ptr<CNativeTexture> & texture = mBoundTexture[0];
 
 		if( texture && (mTnL.Flags._u32 & (TNL_LIGHT|TNL_TEXGEN)) != (TNL_LIGHT|TNL_TEXGEN) )
 		{
@@ -414,6 +419,33 @@ namespace
 			p_fog[i].Position[2] = position[2];
 		}
 		return p_fog;
+	}
+
+	// Copyright (C) 2026 jorgechavezxyz (PSP64)
+	// G_FOG only puts the fog amount into the alpha of the vertices. The blender mixes the fog colour in, or doesn't:
+	// Fog * AShade + In * 1-A (or the other way round) in one of its cycles.
+	bool BlenderMixesFog()
+	{
+		const u32 cycles = gRDPOtherMode.cycle_type;
+		if( cycles >= CYCLE_COPY )	return false;
+		if( gRDPOtherMode.c1_m1b == 2 && ( gRDPOtherMode.c1_m1a == 3 || gRDPOtherMode.c1_m2a == 3 ) )	return true;
+		return cycles == CYCLE_2CYCLE && gRDPOtherMode.c2_m1b == 2 && ( gRDPOtherMode.c2_m1a == 3 || gRDPOtherMode.c2_m2a == 3 );
+	}
+
+	// Does the combiner's alpha use the alpha of the vertices? With G_FOG that is the fog amount.
+	bool CombinerAlphaUsesShade( u64 mux, bool two_cycles )
+	{
+		const u32 w0 = u32( mux >> 32 ), w1 = u32( mux );
+		const u32 shade = 4;
+		if( ( ( w0 >> 12 ) & 7 ) == shade || ( ( w0 >> 9 ) & 7 ) == shade || ( ( w1 >> 12 ) & 7 ) == shade || ( ( w1 >> 9 ) & 7 ) == shade )	return true;
+		return two_cycles && ( ( ( w1 >> 21 ) & 7 ) == shade || ( ( w1 >> 18 ) & 7 ) == shade || ( ( w1 >> 3 ) & 7 ) == shade || ( w1 & 7 ) == shade );
+	}
+
+	// Without the picture (Mem) as an input the result is opaque, whatever the alpha. DOOM 64's walls have their fog amount there.
+	bool BlenderReadsPicture()
+	{
+		const bool first = gRDPOtherMode.c1_m1a == 1 || gRDPOtherMode.c1_m2a == 1;
+		return first || ( gRDPOtherMode.cycle_type == CYCLE_2CYCLE && ( gRDPOtherMode.c2_m1a == 1 || gRDPOtherMode.c2_m2a == 1 ) );
 	}
 
 	// The GE reads vertices after we have moved on, and from RAM, so cached ones need a copy.
@@ -535,9 +567,13 @@ void RendererPSP::RenderUsingCurrentBlendMode( DaedalusVtx * p_vertices, u32 num
 			sceGuEnable( GU_BLEND );
 			sceGuBlendFunc( GU_ADD, GU_FIX, GU_FIX, fog_alpha * 0x010101, ( blender & 0xC ) ? 0xffffff : ( 255 - fog_alpha ) * 0x010101 );
 		}
-		else
+		else if( BlenderReadsPicture() )
 		{
 			InitBlenderMode( blender );
+		}
+		else
+		{
+			sceGuDisable( GU_BLEND );
 		}
 	}
 	else
@@ -632,10 +668,16 @@ void RendererPSP::RenderUsingCurrentBlendMode( DaedalusVtx * p_vertices, u32 num
 		if ( mTnL.Flags.Fog )
 		{
 			// With fog on, triangles arrive in cached memory (see TempVerts)
-			const FogVtx * p_FogVtx = PrepareFogVertices( p_vertices, num_vertices, mFogColour.GetColour() );
+			const FogVtx * p_FogVtx = BlenderMixesFog() ? PrepareFogVertices( p_vertices, num_vertices, mFogColour.GetColour() ) : nullptr;
+			if( !CombinerAlphaUsesShade( mMux, cycle_mode == CYCLE_2CYCLE ) )
+			{
+				// The override functions leave an alpha they don't need as it is: near walls in DOOM 64 failed the alpha test
+				GFX_SCOPE( GFX_RECOLOUR );
+				for( u32 i = 0; i < num_vertices; ++i )	p_vertices[ i ].Colour = c32( p_vertices[ i ].Colour.GetColour() | 0xFF000000 );
+			}
 			{ GFX_SCOPE( GFX_RECOLOUR ); details.ColourAdjuster.Process( p_vertices, num_vertices ); }
 			sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, CopyForGE( p_vertices, num_vertices ) );
-			RenderFog( p_FogVtx, num_vertices, triangle_mode, render_flags );
+			if( p_FogVtx )	RenderFog( p_FogVtx, num_vertices, triangle_mode, render_flags );
 		}
 		else
 		{
@@ -672,7 +714,8 @@ void RendererPSP::RenderUsingRenderSettings( const CBlendStates * states, Daedal
 	state.PrimitiveColour = mPrimitiveColour;
 	state.EnvironmentColour = mEnvColour;
 
-	const FogVtx * p_FogVtx = mTnL.Flags.Fog ? PrepareFogVertices( p_vertices, num_vertices, mFogColour.GetColour() ) : nullptr;
+	const bool	fog( mTnL.Flags.Fog );
+	const FogVtx * p_FogVtx = fog && BlenderMixesFog() ? PrepareFogVertices( p_vertices, num_vertices, mFogColour.GetColour() ) : nullptr;
 	if( states->GetNumStates() > 1 )
 	{
 		GFX_SCOPE( GFX_RECOLOUR );
@@ -693,11 +736,20 @@ void RendererPSP::RenderUsingRenderSettings( const CBlendStates * states, Daedal
 		settings->Apply( install_texture0 || install_texture1, state, out );
 		alpha_settings->Apply( install_texture0 || install_texture1, state, out );
 
-		// TODO: this nobbles the existing diffuse colour on each pass. Need to use a second buffer...
 		if( i > 0 )
 		{
 			GFX_SCOPE( GFX_RECOLOUR );
+			// The GE draws the pass before this one later, so without fog (with it, every pass is copied) this one needs its own
+			if( !fog )	state.Vertices = p_vertices = static_cast<DaedalusVtx *>( sceGuGetMemory( num_vertices * sizeof( DaedalusVtx ) ) );
 			memcpy( p_vertices, mVtx_Save, num_vertices * sizeof( DaedalusVtx ) );
+		}
+		if( i == 1 )
+		{
+			// Every pass is one term of a sum
+			if( sceGuGetStatus( GU_BLEND ) )	sceGuBlendFunc( GU_ADD, GU_SRC_ALPHA, GU_FIX, 0, 0xffffff );
+			else								sceGuBlendFunc( GU_ADD, GU_FIX, GU_FIX, 0xffffff, 0xffffff );
+			sceGuEnable( GU_BLEND );
+			sceGuDepthMask( GL_TRUE );
 		}
 
 		if(out.VertexExpressionRGB != nullptr)
@@ -775,13 +827,10 @@ void RendererPSP::RenderUsingRenderSettings( const CBlendStates * states, Daedal
 
 		sceGuTexWrap( mTexWrap[texture_idx].u, mTexWrap[texture_idx].v );
 
-		sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, mTnL.Flags.Fog ? CopyForGE( p_vertices, num_vertices ) : p_vertices );
-
-		if ( mTnL.Flags.Fog )
-		{
-			RenderFog( p_FogVtx, num_vertices, triangle_mode, render_flags );
-		}
+		sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, fog ? CopyForGE( p_vertices, num_vertices ) : p_vertices );
 	}
+
+	if( p_FogVtx )	RenderFog( p_FogVtx, num_vertices, triangle_mode, render_flags );
 }
 
 // Copyright (C) 2026 jorgechavezxyz (PSP64)
@@ -835,12 +884,26 @@ void RendererPSP::DrawSavedImage( const glm::vec2 & src, const glm::vec2 & xy0, 
 	if( !g32bitColorMode ) sceGuEnable( GU_DITHER );
 }
 
+namespace
+{
+	// Rectangles have no fog, but the triangles after them do: games don't set the geometry mode again
+	template< typename Flags > class CFogOff
+	{
+	public:
+		explicit CFogOff( Flags & flags ) : mFlags( flags ), mFog( flags.Fog )	{ mFlags.Fog = 0; }
+		~CFogOff()																{ mFlags.Fog = mFog; }
+	private:
+		Flags &			mFlags;
+		const u32		mFog;
+	};
+}
+
 void RendererPSP::TexRect( u32 tile_idx, const glm::vec2 & xy0, const glm::vec2 & xy1, TexCoord st0, TexCoord st1 )
 {
 	GFX_SCOPE( GFX_STATE );
 	if( mSkipDrawing ) return;
 	NoteDrawing();
-	mTnL.Flags.Fog = 0;	//For now we force fog off for textrect, normally it should be fogged when depth_source is set //Corn
+	const CFogOff	fog_off( mTnL.Flags );	//For now we force fog off for textrect, normally it should be fogged when depth_source is set //Corn
 
 	UpdateTileSnapshots( tile_idx );
 
@@ -938,7 +1001,7 @@ void RendererPSP::TexRectFlip( u32 tile_idx, const glm::vec2 & xy0, const glm::v
 	GFX_SCOPE( GFX_STATE );
 	if( mSkipDrawing ) return;
 	NoteDrawing();
-	mTnL.Flags.Fog = 0;	//For now we force fog off for textrect, normally it should be fogged when depth_source is set //Corn
+	const CFogOff	fog_off( mTnL.Flags );	//For now we force fog off for textrect, normally it should be fogged when depth_source is set //Corn
 
 	UpdateTileSnapshots( tile_idx );
 
@@ -1012,6 +1075,8 @@ void RendererPSP::FillRect( const glm::vec2 & xy0, const glm::vec2 & xy1, u32 co
 		return;
 	}
 */
+	const CFogOff	fog_off( mTnL.Flags );
+
 	// This if for C&C - It might break other stuff (I'm not sure if we should allow alpha or not..)
 	//color |= 0xff000000;
 
@@ -1128,7 +1193,7 @@ void RendererPSP::Draw2DTexture(f32 x0, f32 y0, f32 x1, f32 y1,
 	// Handling height > 512 doesn't work well? Ignore for now
 	if( u1 >= 512.f )
 	{
-		const std::shared_ptr<CNativeTexture> texture = mBoundTexture[0];
+		const std::shared_ptr<CNativeTexture> & texture = mBoundTexture[0];
 		Draw2DTextureBlit( x0, y0, x1, y1, u0, v0, u1, v1, texture );
 		return;
 	}

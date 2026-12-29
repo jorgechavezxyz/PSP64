@@ -29,6 +29,7 @@ void DMA_PI_ScheduleCompletion( u32 cycles );
 void DMA_PI_Complete();
 void DMA_PI_CartWrite( u32 value );
 void DMA_PI_OnEvent();
+void DMA_PI_ForgetCartWrite();
 void DMA_PI_CartRead();
 
 void DMA_SP_CopyToRDRAM();

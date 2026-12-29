@@ -311,7 +311,7 @@ public:
 	// Drawing to other images than the screen (PSP64). There is one PSP render target, so:
 	// - drawing to a small work image is skipped, it would land in the corner of the screen;
 	// - a screen-sized image that is read back later in the same list is saved when it is first read.
-	inline void			SetDrawImage( u32 address, bool offscreen )	{ mDrawImage = address; mSkipDrawing = offscreen; }
+	inline void			SetDrawImage( u32 address, bool offscreen )	{ mDrawImage = address; mSkipDrawing = offscreen; mDrawImageShown = false; }
 	void				UpdateScreenImages();					// Call before each display list
 	inline bool			IsDrawingSkipped() const				{ return mSkipDrawing; }
 	inline u32			GetScreenImage() const					{ return mScreenImage; }
@@ -409,7 +409,9 @@ protected:
 	// Called for everything that is drawn
 	inline void			NoteDrawing()
 	{
-		mScreenImage = mDrawImage;
+		// Blast Corps starts some lists with a few leftover triangles before it chooses an image. They don't make the shown image
+		// a new picture: showing that one would split the picture this list draws (depth cleared before the swap, drawn after it).
+		if( !mDrawImageShown ) mScreenImage = mDrawImage;
 		if( mDrawImage == mSavedImage ) mSavedImage = kNoImage;
 		if( mDrawImage == mPreviousImage ) mPreviousImage = kNoImage;
 		if( mDrawImage == mSavedDepth ) mSavedDepth = kNoImage;
@@ -424,6 +426,7 @@ protected:
 	u32					mScreenDepth = kNoImage;	// ... of the image whose depth is in the PSP's depth buffer
 	u32					mSavedDepth = kNoImage;		// ... of the image whose depth was saved
 	bool				mSkipDrawing = false;
+	bool				mDrawImageShown = false;	// mDrawImage is on display, and the game did not choose it again since
 
 #ifdef DAEDALUS_PSP
 	inline void			UpdateFogEnable()						{ if(gFogEnabled) mTnL.Flags.Fog ? sceGuEnable(GU_FOG) : sceGuDisable(GU_FOG); }

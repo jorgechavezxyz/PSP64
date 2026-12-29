@@ -23,7 +23,7 @@ extern u32 gBenchPartialInvalidations;
 extern u32 gBenchParks;				// Flushes that set the compiled code aside instead of deleting it
 extern u32 gBenchParkedReused;		// Fragments put back unchanged
 extern u32 gBenchParkedStale;		// Fragments dropped because the game's code had changed
-extern u32 gBenchFlushReasons[4];	// requested (writes/osInvalICache), fragment count, code buffer full, hot-trace map full	// Selective (partial) dynarec invalidations
+extern u32 gBenchFlushReasons[4];	// requested (writes/osInvalICache), full with nothing to evict, oldest code evicted, hot-trace map full	// Selective (partial) dynarec invalidations
 
 #ifdef DAEDALUS_PSP
 #include <pspkernel.h>

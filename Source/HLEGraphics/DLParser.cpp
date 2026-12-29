@@ -1261,7 +1261,7 @@ void Clear_N64DepthBuffer( MicroCodeCommand command )
 
 	// Using s32 to force min/max to be done in a single op code for the PSP
 	x0 = std::min(std::max(x0, scissors.left), scissors.right);
-	x1 = std::min(std::max(x0, scissors.left), scissors.right);
+	x1 = std::min(std::max(x1, scissors.left), scissors.right);
 	y0 = std::min(std::max(y0, scissors.top), scissors.bottom);
 	y1 = std::min(std::max(y1, scissors.top), scissors.bottom);
 	
@@ -1273,6 +1273,7 @@ void Clear_N64DepthBuffer( MicroCodeCommand command )
 	x1 >>= 1;
 	u32 zi_width_in_dwords = g_CI.Width >> 1;
 	u32 fill_colour = gRenderer->GetFillColour();
+	if( g_CI.Address + y1 * zi_width_in_dwords * 4 > gRamSize )	return;
 	u32 * dst = (u32*)(g_pu8RamBase + g_CI.Address) + y0 * zi_width_in_dwords;
 
 	for( u32 y = y0; y <y1; y++ )
@@ -1455,8 +1456,7 @@ void DLParser_SetFogColor( MicroCodeCommand command )
 {
 	DL_PF("    RGBA: %d %d %d %d", command.color.r, command.color.g, command.color.b, command.color.a);
 
-	//c32	fog_colour( command.color.r, command.color.g, command.color.b, command.color.a );
-	c32	fog_colour( command.color.r, command.color.g, command.color.b, 0 );	//alpha is always 0
+	c32	fog_colour( command.color.r, command.color.g, command.color.b, command.color.a );
 
 	gRenderer->SetFogColour( fog_colour );
 }

@@ -27,6 +27,7 @@ class	CFragment;
 class	CJumpLocation;
 class	CCodeBufferManager;
 
+#include <deque>
 #include <map>
 #include <unordered_map>
 #include "DynaRec/AssemblyUtils.h"
@@ -116,7 +117,11 @@ public:
 	// Remove only the fragments built from code in [address, address + length) instead of
 	// flushing everything. Returns the number of fragments removed.
 	u32						InvalidateRange( u32 address, u32 length );
-	bool					IsCodeBufferNearlyFull() const;
+	bool					NeedsRoom( u32 max_fragments ) const;		// Before the next fragment is compiled
+
+	// Makes room for the next fragment by throwing away the oldest ones, active or set aside. Call it at a safe point.
+	// Returns false, if that isn't possible: then everything has to go.
+	bool					EvictOldest( u32 max_fragments );
 
 private:
 	struct SFragmentEntry
@@ -171,6 +176,18 @@ private:
 	LinkedJumpMap			mLinkedJumps;
 
 	void					ParkAddresses( const std::vector< u32 > & addresses );		// Sorted
+	FragmentVec				RemoveActive( const std::vector< u32 > & addresses );		// Sorted. Unlinks them
+
+	// Every fragment in the order in which its code was written. Null once deleted: the space comes back in its turn
+	struct SCodeBlock
+	{
+		CFragment *	Fragment;
+		u32			Start[2];
+	};
+	std::deque< SCodeBlock >	mBlocks;
+	u32						mFirstBlockNumber {1};
+	bool					mBlocksReused {false};		// Something was written over since Clear()
+	void					DeleteFragment( CFragment * p_fragment );
 	void					UnlinkJumpsTo( u32 address );
 	void					UnlinkJumpsFrom( const CFragment * p_fragment );
 	void					LinkJump( u32 target_address, CJumpLocation jump, CCodeLabel target );

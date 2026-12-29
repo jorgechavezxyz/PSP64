@@ -764,10 +764,12 @@ void CPU_HandleDynaRecOnBranch( bool backwards, bool trace_already_enabled )
 						gResetFragmentCache = false;
 					}
 
-					if( gFragmentCache.GetTotalSize() > gMaxFragmentCacheSize || gFragmentCache.IsCodeBufferNearlyFull() )
+					if( gFragmentCache.NeedsRoom( gMaxFragmentCacheSize ) )
 					{
-						gBenchFlushReasons[ gFragmentCache.IsCodeBufferNearlyFull() ? 2 : 1 ]++;
-						CPU_FlushFragments();
+						BENCH_SCOPE( BENCH_COMPILE );
+						const bool	evicted( gFragmentCache.EvictOldest( gMaxFragmentCacheSize ) );
+						gBenchFlushReasons[ evicted ? 2 : 1 ]++;
+						if( !evicted )	CPU_FlushFragments();
 					}
 
 					// If there is no fragment for this target, start tracing

@@ -504,7 +504,7 @@ void Memory_InitTables()
 	(
 		MEMORY_START_AI,
 		MEMORY_SIZE_AI,
-		MEM_AI_REG,
+		MEM_AI_REG,		// AI_LEN stays as written: with Read_8450_845F's real one GoldenEye and Rayman 2 draw half the frames or less
 		MEM_UNUSED,
 		Read_8450_845F,
 		WriteValue_8450_845F

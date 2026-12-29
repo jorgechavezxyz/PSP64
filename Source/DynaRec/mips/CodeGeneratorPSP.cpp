@@ -50,8 +50,8 @@ using namespace AssemblyUtils;
 //Enable to load/store floats directly to/from FPU //Corn
 #define ENABLE_LWC1
 #define ENABLE_SWC1
-//#define ENABLE_LDC1	// GenerateLDC1 and GenerateSDC1 have no address check, and SDC1 stores the wrong upper register
-//#define ENABLE_SDC1
+#define ENABLE_LDC1
+#define ENABLE_SDC1
 
 //Define to handle full 64bit checks for SLT,SLTU,SLTI & SLTIU //Corn
 //#define ENABLE_64BIT
@@ -107,10 +107,12 @@ extern "C"
 	}
 	void Write16BitsForDynaRec( u32 address, u16 value )
 	{
+		if( Memory_StoreRaisesTLBException( address ) )	return;		// It isn't the exception of a load
 		Write16Bits_NoSwizzle( address, value );
 	}
 	void Write8BitsForDynaRec( u32 address, u8 value )
 	{
+		if( Memory_StoreRaisesTLBException( address ) )	return;		// It isn't the exception of a load
 		Write8Bits_NoSwizzle( address, value );
 	}
 
@@ -156,6 +158,7 @@ extern "C" { void _printf_asm( u32 val ); }
 extern "C" { void output_extern( u32 val ) { printf("%d\n", val); } }
 
 extern "C" { void _ReturnFromDynaRecIfStuffToDo( u32 register_mask ); }
+extern "C" { void _ReturnFromDynaRecForException(); }
 extern "C" { void _DaedalusICacheInvalidate( const void * address, u32 length ); }
 
 #define URO_HI_SIGN_EXTEND 0	// Sign extend from src
@@ -1882,7 +1885,7 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	case OP_LD:			GenerateLD( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
 	case OP_LWC1:		GenerateLWC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; break;
 #ifdef ENABLE_LDC1
-	case OP_LDC1:		if( !branch_delay_slot && NativeFPRPairs() ) { GenerateLDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
+	case OP_LDC1:		if( ( ft & 1 ) == 0 && NativeFPRPairs() ) { GenerateLDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
 #endif
 
 #ifdef ENABLE_LWR_LWL
@@ -1894,10 +1897,14 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	case OP_SH:			GenerateSH( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
 	case OP_SW:			GenerateSW( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
 	case OP_SD:			GenerateSD( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
-	case OP_SWC1:		if( R4300_ReadsBothHalves( address, op_code ) ) break;		// Of a double that may be a simulated one
+	case OP_SWC1:		if( R4300_ReadsBothHalves( address, op_code ) )		// Of a double that may be a simulated one
+						{
+							if( NativeFPRPairs() ) { GenerateStoreHalf( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; }
+							break;
+						}
 						GenerateSWC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; break;
 #ifdef ENABLE_SDC1
-	case OP_SDC1:		if( !branch_delay_slot && NativeFPRPairs() ) { GenerateSDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
+	case OP_SDC1:		if( ( ft & 1 ) == 0 && NativeFPRPairs() ) { GenerateSDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
 #endif
 
 #ifdef ENABLE_SWR_SWL
@@ -2103,6 +2110,16 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 			{
 				FlushAllRegisters( mRegisterCache, false );
 				JAL( CCodeLabel( reinterpret_cast< const void * >( _ReturnFromDynaRecIfStuffToDo ) ), true );
+			}
+			// Loads and stores without code of their own (LDC1, SDC1, LD, SD, SWL...) and traps can raise an exception. The rest of
+			// the fragment must not run then: Indiana Jones pages its data in, and came back to an LDC1 with the caller's stack.
+			else if( p_branch == nullptr && op_code.op != OP_COPRO0 )
+			{
+				GetVar( PspReg_V0, const_cast< const u32 * >( &gCPUState.StuffToDo ) );		// The registers are all in memory now
+				ANDI( PspReg_V0, PspReg_V0, CPU_CHECK_EXCEPTIONS );
+				const CJumpLocation	no_exception( BEQ( PspReg_V0, PspReg_R0, CCodeLabel( nullptr ), true ) );
+				J( CCodeLabel( reinterpret_cast< const void * >( _ReturnFromDynaRecForException ) ), true );
+				PatchJumpLong( no_exception, GetAssemblyBuffer()->GetLabel() );
 			}
 #endif
 		}
@@ -4450,23 +4467,13 @@ inline void	CCodeGeneratorPSP::GenerateLWC1( u32 address, bool set_branch_delay,
 #ifdef ENABLE_LDC1
 inline void	CCodeGeneratorPSP::GenerateLDC1( u32 address, bool set_branch_delay, u32 ft, EN64Reg base, s32 offset )
 {
-	EPspReg		reg_base( GetRegisterAndLoadLo( base, PspReg_A0 ) );
-	ADDU( PspReg_A0, reg_base, gMemoryBaseReg );
+	const EN64FloatReg	n64_lo = EN64FloatReg( ft );
+	const EN64FloatReg	n64_hi = EN64FloatReg( ft + 1 );
 
-	EN64FloatReg	n64_ft = EN64FloatReg( ft + 1 );
-	EPspFloatReg	psp_ft = EPspFloatReg( n64_ft );// 1:1 Mapping
-	//GenerateLoad( address, (EPspReg)psp_ft, base, offset, OP_LWC1, 0, set_branch_delay ? ReadBitsDirectBD_u32 : ReadBitsDirect_u32 );
-	LWC1( psp_ft, PspReg_A0, offset);
-	mRegisterCache.MarkFPAsValid( n64_ft, true );
-	mRegisterCache.MarkFPAsDirty( n64_ft, true );
-
-	n64_ft = EN64FloatReg( ft );
-	psp_ft = EPspFloatReg( n64_ft );// 1:1 Mapping
-	//GenerateLoad( address, (EPspReg)psp_ft, base, offset + 4, OP_LWC1, 0, set_branch_delay ? ReadBitsDirectBD_u32 : ReadBitsDirect_u32 );
-	LWC1( psp_ft, PspReg_A0, offset+4);
-	mRegisterCache.MarkFPAsValid( n64_ft, true );
-	mRegisterCache.MarkFPAsDirty( n64_ft, true );
-	mRegisterCache.MarkFPAsSim( n64_ft, false );
+	GenerateLoad( address, (EPspReg)n64_hi, base, offset, OP_LWC1, 0, set_branch_delay ? ReadBitsDirectBD_u32 : ReadBitsDirect_u32 );
+	UpdateFloatRegister( n64_hi );
+	GenerateLoad( address, (EPspReg)n64_lo, base, offset + 4, OP_LWC1, 0, set_branch_delay ? ReadBitsDirectBD_u32 : ReadBitsDirect_u32 );
+	UpdateFloatRegister( n64_lo );
 }
 #endif
 
@@ -4579,20 +4586,56 @@ inline void	CCodeGeneratorPSP::GenerateSWC1( u32 current_pc, bool set_branch_del
 
 //
 
+//	The two words of the double in n64_lo and n64_lo + 1, upper in V1, lower in V0. A simulated one (the signature and a
+//	float, see GetSimFloatRegisterAndLoad) is converted, but stays as it is in its registers. Uses A0 and A1 too.
+void	CCodeGeneratorPSP::GetDoubleHalves( EN64FloatReg n64_lo )
+{
+	const EN64FloatReg	n64_hi = EN64FloatReg( n64_lo + 1 );
+	const EPspFloatReg	psp_lo = EPspFloatReg( n64_lo );
+	const EPspFloatReg	psp_hi = EPspFloatReg( n64_hi );
+	if( !mRegisterCache.IsFPValid( n64_lo ) )
+	{
+		GetFloatVar( psp_lo, &gCPUState.FPU[ n64_lo ]._f32 );
+		mRegisterCache.MarkFPAsValid( n64_lo, true );
+		mRegisterCache.MarkFPAsSim( n64_lo, false );
+	}
+	if( !mRegisterCache.IsFPValid( n64_hi ) )
+	{
+		GetFloatVar( psp_hi, &gCPUState.FPU[ n64_hi ]._f32 );
+		mRegisterCache.MarkFPAsValid( n64_hi, true );
+	}
+
+	const bool		known( mRegisterCache.IsFPSim( n64_lo ) );
+	CJumpLocation	real;
+	if( !known )
+	{
+		MFC1( PspReg_V0, psp_lo );
+		LoadConstant( PspReg_A1, SIMULATESIG );
+		real = BNE( PspReg_V0, PspReg_A1, CCodeLabel( nullptr ), false );
+	}
+	MFC1( PspReg_V1, psp_hi );			// Delay slot
+	JAL( CCodeLabel( reinterpret_cast< const void * >( _FloatToDouble ) ), false );
+	OR( PspReg_A0, PspReg_V1, PspReg_R0 );
+	if( !known )	PatchJumpLong( real, GetAssemblyBuffer()->GetLabel() );
+}
+
+//	SWC1 next to another of the same double
+void	CCodeGeneratorPSP::GenerateStoreHalf( u32 current_pc, bool set_branch_delay, u32 ft, EN64Reg base, s32 offset )
+{
+	GetDoubleHalves( EN64FloatReg( ft & ~1 ) );
+	OR( PspReg_A1, ( ft & 1 ) ? PspReg_V1 : PspReg_V0, PspReg_R0 );
+	GenerateStore( current_pc, PspReg_A1, base, offset, OP_SW, 0, set_branch_delay ? WriteBitsDirectBD_u32 : WriteBitsDirect_u32 );
+}
+
 #ifdef ENABLE_SDC1
 inline void	CCodeGeneratorPSP::GenerateSDC1( u32 current_pc, bool set_branch_delay, u32 ft, EN64Reg base, s32 offset )
 {
-	EN64FloatReg	n64_ft_sig = EN64FloatReg( ft );
-	EPspFloatReg	psp_ft_sig = GetFloatRegisterAndLoad( n64_ft_sig );
-	EN64FloatReg	n64_ft = EN64FloatReg( ft + 1 );
-	EPspFloatReg	psp_ft( GetFloatRegisterAndLoad( EN64FloatReg(n64_ft + 1) ) );
-
-	//GenerateStore( current_pc, (EPspReg)psp_ft, base, offset, OP_SWC1, 0, set_branch_delay ? WriteBitsDirectBD_u32 : WriteBitsDirect_u32 );
-	//GenerateStore( current_pc, (EPspReg)psp_ft_sig, base, offset + 4, OP_SWC1, 0, set_branch_delay ? WriteBitsDirectBD_u32 : WriteBitsDirect_u32 );
-	EPspReg		reg_base( GetRegisterAndLoadLo( base, PspReg_A0 ) );
-	ADDU( PspReg_A0, reg_base, gMemoryBaseReg );
-	SWC1( psp_ft, PspReg_A0, offset);
-	SWC1( psp_ft_sig, PspReg_A0, offset+4);
+	GetDoubleHalves( EN64FloatReg( ft ) );
+	SetVar( &gCPUState.Temp2._u32, PspReg_V0 );		// The first store may call a function
+	OR( PspReg_A1, PspReg_V1, PspReg_R0 );
+	GenerateStore( current_pc, PspReg_A1, base, offset, OP_SW, 0, set_branch_delay ? WriteBitsDirectBD_u32 : WriteBitsDirect_u32 );
+	GetVar( PspReg_A1, &gCPUState.Temp2._u32 );
+	GenerateStore( current_pc, PspReg_A1, base, offset + 4, OP_SW, 0, set_branch_delay ? WriteBitsDirectBD_u32 : WriteBitsDirect_u32 );
 }
 #endif
 

@@ -36,11 +36,17 @@ struct SCodeBuffer
 	u8	*						mpBuffer;
 	u32							mBufferPtr;
 	u32							mBufferSize;
+	u32							mRingStart;		// The code below stays until Reset()
+	u32							mBlockStart;
+	bool						mWrapped;		// The oldest block is ahead of the write position
 
 	SCodeBuffer()
 		:	mpBuffer( nullptr )
 		,	mBufferPtr( 0 )
 		,	mBufferSize( 0 )
+		,	mRingStart( 0 )
+		,	mBlockStart( 0 )
+		,	mWrapped( false )
 	{
 	}
 
@@ -65,7 +71,7 @@ struct SCodeBuffer
 	{
 		if (mpBuffer != nullptr)
 		{
-			sceKernelIcacheInvalidateRange( mpBuffer, mBufferPtr );
+			sceKernelIcacheInvalidateRange( mpBuffer, mBufferSize );
 			free( mpBuffer );
 			mpBuffer = nullptr;
 		}
@@ -76,6 +82,26 @@ struct SCodeBuffer
 	void	Reset()
 	{
 		mBufferPtr = 0;
+		mRingStart = 0;
+		mBlockStart = 0;
+		mWrapped = false;
+	}
+
+	// The buffer is used as a ring. Blocks are written in the same order in which they are thrown away, so if the
+	// oldest one is ahead of the write position everything up to it is free, and otherwise the end and the start are.
+	bool	MakeRoom( bool any_block, u32 oldest, u32 room )
+	{
+		const u32	next( AlignPow2( mBufferPtr, 64 ) );
+		if( !any_block || oldest < next )	mWrapped = false;
+		if( mWrapped )	return oldest - next >= room;
+		// The start has to be free before the end is reached, or a lot goes at once
+		const u32	at_end( mBufferSize - next );
+		const u32	at_start( any_block ? oldest - mRingStart : mBufferSize - mRingStart );
+		if( at_end >= room )	return at_end + at_start >= 2 * room;
+		if( at_start < room )	return false;
+		mBufferPtr = mRingStart;
+		mWrapped = any_block;
+		return true;
 	}
 
 	u8 *	StartNewBlock()
@@ -83,6 +109,7 @@ struct SCodeBuffer
 		// Round up to 64 byte boundary - i.e. one cache line
 		u8 *	p_rounded( (u8*)AlignPow2( (u32)(mpBuffer + mBufferPtr), 64 ) );
 		mBufferPtr = p_rounded - mpBuffer;
+		mBlockStart = mBufferPtr;
 
 		// This is a bit of a hack. We assume that no single entry will generate more than
 		// 32k of storage. If there appear to be problems with this assumption, this
@@ -130,13 +157,36 @@ public:
 	virtual u32					FinaliseCurrentBlock();
 	virtual bool				IsNearlyFull() const
 	{
-		// Leave room for the largest fragment (32KB is assumed per block) plus margin
-		const u32 kMargin = 256 * 1024;
-		return mPrimaryBuffer.mBufferPtr + kMargin > mPrimaryBuffer.mBufferSize ||
-			   mSecondaryBuffer.mBufferPtr + kMargin > mSecondaryBuffer.mBufferSize;
+		return mPrimaryBuffer.mBufferPtr + kRoom > mPrimaryBuffer.mBufferSize ||
+			   mSecondaryBuffer.mBufferPtr + kRoom > mSecondaryBuffer.mBufferSize;
+	}
+
+	virtual bool				CanReuse() const						{ return true; }
+	virtual void				GetLastBlock( u32 start[2] ) const
+	{
+		start[0] = mPrimaryBuffer.mBlockStart;
+		start[1] = mSecondaryBuffer.mBlockStart;
+	}
+	virtual void				GetEnd( u32 end[2] ) const
+	{
+		end[0] = mPrimaryBuffer.mBufferPtr;
+		end[1] = mSecondaryBuffer.mBufferPtr;
+	}
+	virtual void				KeepUpTo( const u32 end[2] )
+	{
+		mPrimaryBuffer.mRingStart = AlignPow2( end[0], 64 );
+		mSecondaryBuffer.mRingStart = AlignPow2( end[1], 64 );
+	}
+	virtual bool				MakeRoom( const u32 * p_oldest, u32 extra )
+	{
+		// Both, not only until the first one that has none
+		const bool	primary( mPrimaryBuffer.MakeRoom( p_oldest != nullptr, p_oldest != nullptr ? p_oldest[0] : 0, kRoom + extra ) );
+		const bool	secondary( mSecondaryBuffer.MakeRoom( p_oldest != nullptr, p_oldest != nullptr ? p_oldest[1] : 0, kRoom + extra ) );
+		return primary && secondary;
 	}
 
 private:
+	static const u32			kRoom = 256 * 1024;		// For the largest fragment (1500 instructions), with a margin
 
 	SCodeBuffer					mPrimaryBuffer;
 	SCodeBuffer					mSecondaryBuffer;
@@ -164,9 +214,9 @@ bool	CCodeBufferManagerPSP::Initialise()
 	return mPrimaryBuffer.Initialise( 2 * 1024 * 1024 ) &&
 		   mSecondaryBuffer.Initialise( 2 * 1024 * 1024 );
 #else
-	//Use 3MB for each code buffer
-	return mPrimaryBuffer.Initialise( 3 * 1024 * 1024 ) &&
-		   mSecondaryBuffer.Initialise( 3 * 1024 * 1024 );
+	// 6MB. The second one, for the slow paths and the branch handlers, fills 1.6 times as fast
+	return mPrimaryBuffer.Initialise( 2304 * 1024 ) &&
+		   mSecondaryBuffer.Initialise( 3840 * 1024 );
 #endif
 }
 

@@ -41,6 +41,7 @@
 	.global _IndirectExitJump
 	.global _IndirectExitCheck
 	.global _ReturnFromDynaRecIfStuffToDo
+	.global _ReturnFromDynaRecForException
 	.global _DaedalusICacheInvalidate
 
 	.global _ReadBitsDirect_u8
@@ -146,6 +147,7 @@ _ReturnFromDynaRecIfStuffToDo:
 	jr		$ra					# Just return back to caller
 	nop
 exception_exit:
+_ReturnFromDynaRecForException:
 
 	jal		HandleException_extern
 	nop

@@ -76,6 +76,8 @@ private:
 	CBlendStates *		mFillBlendStates;
 	using BlendStatesMap = std::map < u64, SBlendStateEntry >;
 	BlendStatesMap		mBlendStatesMap;
+	u64					mLastBlendKey {~0ULL};		// Bits 56 to 62 are never set
+	SBlendStateEntry	mLastBlendState {};
 
 	glm::vec2			mSavedImageOffset;	// mN64ToScreenTranslate when the picture was saved
 

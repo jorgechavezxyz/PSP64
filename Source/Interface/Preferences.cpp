@@ -63,9 +63,9 @@ void OutputLanguage(std::ofstream& fh, const std::string& name, int index) {
     fh << name << "=" << Translate_NameFromIndex(index) << "\n";
 }
 
-// Audio is disabled on the PSP by default, but enabled on other platforms.
+// The PSP plays sound on its second processor (Media Engine) by default.
 #ifdef DAEDALUS_PSP
-static const EAudioPluginMode      kDefaultAudioPluginMode      = APM_DISABLED;
+static const EAudioPluginMode      kDefaultAudioPluginMode      = APM_ENABLED_ASYNC;
 static const ETextureHashFrequency kDefaultTextureHashFrequency = THF_DISABLED;
 #else
 static const EAudioPluginMode      kDefaultAudioPluginMode = APM_ENABLED_SYNC;

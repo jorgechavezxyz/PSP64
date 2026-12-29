@@ -14,11 +14,11 @@ Copy the PSP64 folder to PSP/GAME on your Memory Stick or PSP Go storage. Put yo
 
 MOVING FROM DAEDALUSX64
 
-Copy Roms, SaveGames, SaveStates and ControllerConfigs from the old PSP/GAME/DaedalusX64 folder into PSP/GAME/PSP64. Back up save data first. Start with fresh settings: the defaults are the fastest ones.
+Copy Roms, SaveGames, SaveStates and ControllerConfigs from the old PSP/GAME/DaedalusX64 folder into PSP/GAME/PSP64. Back up save data first. Start with fresh settings: apart from sound, the defaults are the fastest ones.
 
 SOUND
 
-Sound is off at first because games run faster without it. Switch it on in Game Settings.
+Sound is on. If a game is too slow, switch it off in Game Settings: games run faster without it.
 
 CONTROLS
 

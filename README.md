@@ -60,7 +60,7 @@ PSP64 1.0.0 against DaedalusX64 1.1.8 (2019), the emulator it grew out of: the s
 | | Pictures per second | 18.5 | 18.7 |
 | | Broken sound | 14.2% | **0.4%** |
 
-- 2026-12-29, 333 MHz, one run per game, each version's own default settings plus sound through the Media Engine. Differences of a few
+- 2026-12-29, 333 MHz, one run per game, each version's own default settings, with sound through the Media Engine. Differences of a few
   percent can be chance.
 - 100% is a real N64, and with sound on neither version can go much above it. "Full speed" is 97% or more. "Broken sound" counts blocks
   that contain sound and end in silence; a quiet moment in the music can count too.
@@ -105,7 +105,7 @@ Sound off lifts the 100% limit and shows how much room there is. PSP64 only, cod
 3. With ARK, switch on high memory for homebrew. It gives PSP64 all the memory of a PSP-2000, 3000 or Go.
 
 Already have N64 saves on your PSP from DaedalusX64? Copy `Roms`, `SaveGames`, `SaveStates` and `ControllerConfigs` from your old folder into the PSP64 folder.
-Keep a backup of your saves. Better start with fresh settings: the new defaults are the fastest ones.
+Keep a backup of your saves. Better start with fresh settings: apart from sound, the new defaults are the fastest ones.
 
 ## Controls
 
@@ -122,9 +122,9 @@ Other layouts: Game Settings, Controls.
 
 ## Settings
 
-The defaults are the fastest settings, so there is nothing to tune first. Two things you may want to change:
+Apart from sound, the defaults are the fastest settings, so there is nothing to tune first. Two things you may want to change:
 
-- **Sound is off**, because games run faster without it. Switch it on in Game Settings. "On" uses the PSP's second processor.
+- **Sound is on** and uses the PSP's second processor. If a game is too slow, switch it off in Game Settings: games run faster without it.
 - **Frame Skip is off.** It shows fewer pictures. Try it in a game that is too slow.
 
 "Load Games: Completely" puts the whole game in memory if it fits, so the memory card is not read while you play. Starting a game takes

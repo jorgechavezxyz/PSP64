@@ -87,7 +87,7 @@ Install: copy `PSP/GAME/PSP64` from the package to the PSP and put ROMs in its `
 - Fog pass depth test GU_EQUAL -> GU_GEQUAL (GU_EQUAL kept after alpha-tested passes): many fogged pixels failed the
   equality test and stayed unfogged (MM Lost Woods bands / black canopy). Found with DLDUMP + RFLAGS in PPSSPP.
 - Screenshots never saved (per-game folder not created).
-- Audio is off by default on PSP; HLE audio fixes verified with sync audio in PPSSPP (MK64, SF64, MM, Yoshi).
+- Audio was off by default on PSP then (on since 1.0.0); HLE audio fixes verified with sync audio in PPSSPP (MK64, SF64, MM, Yoshi).
 
 **Tooling**
 - `bench.log` (create `benchmark.txt`): per-second speed, FPS, free memory, time split

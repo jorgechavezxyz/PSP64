@@ -7,7 +7,7 @@ Overview and order of work: [ROADMAP.md](ROADMAP.md). Written 2026-12-23. Detail
 Speed (step 10) is now automatic, and test6 finished on the PSP on 2026-12-24 (results in `results/psp/test-001`). To repeat: copy `PSP64-Test` from `packages/PSP64-Test-test6.zip` to PSP/GAME, start it, wait 10-15
 minutes, send back `PSP64-Test/results/`. See [Tools/autotest/README.md](Tools/autotest/README.md).
 
-Use 1.0.0. Leave Sound off and headphones unplugged until step 4.
+Use 1.0.0 (sound is on by default). Leave headphones unplugged until step 4.
 test2 ran well on the PSP on 2026-12-23 and sound played in both modes, with some faults; no exception.txt.
 
 - [ ] 1. The menu opens and the game list looks right.

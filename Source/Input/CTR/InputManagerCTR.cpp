@@ -753,7 +753,7 @@ CControllerConfig *	IInputManager::BuildDefaultConfig(bool zSwap)
 
 	if(isN3DS)
 	{
-		p_config->SetDescription( "The default Daedalus controller configuration." );
+		p_config->SetDescription( "The default controller configuration." );
 
 		p_config->SetButtonMapping( N64Button_Z, eval.Parse( "3DS.ZLTrigger | 3DS.ZRTrigger" ) );
 
@@ -769,7 +769,7 @@ CControllerConfig *	IInputManager::BuildDefaultConfig(bool zSwap)
 	}
 	else
 	{
-		p_config->SetDescription(	"The default Daedalus controller configuration.\n" 
+		p_config->SetDescription(	"The default controller configuration.\n" 
 								 	"N64 C-Buttons are mapped to 3DS D-Pad\n"
 								 	"N64 D-Pad is mapped to 3DS D-Pad + Y");
 

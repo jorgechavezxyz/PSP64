@@ -4,6 +4,22 @@ Copyright (C) 2026 jorgechavezxyz
 
 This file records PSP64 work. PSP64 remains a GPL-2.0-or-later derivative; see [copying.txt](copying.txt) and keep all upstream notices.
 
+## PSP64 1.0.0 (2026-12-29)
+
+The first normal release. Checked in PPSSPP only; the last code that ran on a real PSP is RC4's (test17).
+
+- Menus: plain names and a one-line explanation for each setting. "Game Settings" holds what players change (sound, controls, frame skip,
+  zoom), "Advanced Settings" the rest. Circle goes back and keeps the changes; there is no Save or Cancel any more, and the card is only
+  written if something changed. Reset All Settings asks first.
+- Default change: "Load Games" is "Completely". The whole game goes into memory if it fits, so the card is not read during play. Starting
+  a game takes longer. A saved choice stays as it was. All other defaults already were the fastest ones.
+- Everything is called PSP64 now: menus, log, build scripts (`build_psp64.sh`) and the cheat file, `PSP64.cht`. A `Daedalus.cht` still
+  works if there is no `PSP64.cht`. The credits and licenses of DaedalusX64 stay.
+- The language chosen in the settings is loaded at the next start; it was forgotten before. It changes at once in the menu.
+  Translations follow the new texts; Spanish was redone.
+- Menu text sometimes had a wide black smear, wrapped lines with accents repeated letters, and long tab names ran into the clock. Fixed.
+- Tools/compare: an automatic test, with sound, of DaedalusX64 1.1.8 against PSP64 on the same PSP. Not run on a PSP yet.
+
 ## PSP64 1.0.0 RC5 (pre-release, 2026-12-29)
 
 Test builds: test18; test20 (fog, Factor 5 textures); test22 (Blast Corps, all of RC5).

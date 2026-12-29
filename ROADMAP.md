@@ -1,6 +1,6 @@
 # PSP64 roadmap
 
-Written 2026-12-27, updated 2026-12-29 for test22 (1.0.0 RC5). Overview only; details are in [TODO.md](TODO.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md),
+Written 2026-12-27, updated 2026-12-29 for 1.0.0. Overview only; details are in [TODO.md](TODO.md), [KNOWN_ISSUES.md](KNOWN_ISSUES.md),
 [COMPATIBILITY-SURVEY.md](COMPATIBILITY-SURVEY.md) and [HANDOFF-GRAPHICS-PROFILE.md](HANDOFF-GRAPHICS-PROFILE.md).
 
 **[PSP]** = seen on the real PSP. **[PPSSPP]** = only seen in the emulator. PPSSPP says nothing reliable about PSP speed.
@@ -20,7 +20,7 @@ Written 2026-12-27, updated 2026-12-29 for test22 (1.0.0 RC5). Overview only; de
   left after test15 and 1 after test16. Some of the others have picture faults. **[PPSSPP]**
 - test8 to test15 have never run on the PSP. test16 (results/psp/test-003) stopped in Majora's Mask, probably an empty battery, see
   KNOWN_ISSUES.md. test17 (test-004) finished all three games. **[PSP]**
-- Never compared with an official DaedalusX64 release.
+- Not yet compared with an official DaedalusX64 release. The test for it is ready: [Tools/compare](Tools/compare/README.md).
 
 ## 2. Latest improvements
 
@@ -70,7 +70,7 @@ Size: S = small, M = medium, L = large and risky.
 - [x] S: run test16 and test17 on the PSP and compare them with test7.
 - [ ] S: run it twice. Mario Kart's 0.9% difference in test7 may just be variation between runs.
 - [x] S: commit the work, so it isn't only on one disk.
-- [ ] S: run the last official DaedalusX64 on the same PSP and the same games.
+- [ ] S: run Tools/compare on the PSP (DaedalusX64 1.1.8 and PSP64, same games, with sound) and put the table in the README.
 
 ### Step 2: safe saves
 - [ ] S: a message when a save fails; range checks in display lists.

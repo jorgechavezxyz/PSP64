@@ -7,7 +7,7 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 PSPDEV=${PSPDEV:-"$HOME/pspdev"}
 BUILD="$ROOT/build-psp64-release"
-INSTALL="$ROOT/install-psp64-release"
+INSTALL=$(mktemp -d)		# Always empty: files of older versions must not get into the package
 PACKAGE_DIR="$ROOT/packages"
 PACKAGE="$PACKAGE_DIR/${PSP64_PACKAGE_NAME:-PSP64-v1.0.0}.zip"	# e.g. PSP64_PACKAGE_NAME=PSP64-v1.0.0-rc1
 

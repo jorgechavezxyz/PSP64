@@ -7,7 +7,7 @@ Overview and order of work: [ROADMAP.md](ROADMAP.md). Written 2026-12-23. Detail
 Speed (step 10) is now automatic, and test6 finished on the PSP on 2026-12-24 (results in `results/psp/test-001`). To repeat: copy `PSP64-Test` from `packages/PSP64-Test-test6.zip` to PSP/GAME, start it, wait 10-15
 minutes, send back `PSP64-Test/results/`. See [Tools/autotest/README.md](Tools/autotest/README.md).
 
-Use 1.0.0 RC5. Leave Audio off and headphones unplugged until step 4.
+Use 1.0.0. Leave Sound off and headphones unplugged until step 4.
 test2 ran well on the PSP on 2026-12-23 and sound played in both modes, with some faults; no exception.txt.
 
 - [ ] 1. The menu opens and the game list looks right.
@@ -17,10 +17,10 @@ test2 ran well on the PSP on 2026-12-23 and sound played in both modes, with som
 - [ ] 5. Make a savestate, leave the game, load the state.
 - [ ] 6. Save inside a game, leave with HOME, start again: the save is there.
 - [ ] 7. GoldenEye: reaches the menu, then play a level.
-- [ ] 8. Audio = Synchronous (Triangle on the game list), 5 minutes.
-- [ ] 9. Audio = Asynchronous (Media Engine), 5 minutes. Then pause (SELECT), Edit Preferences, Audio: it must say
+- [ ] 8. Sound = On (main CPU) (Game Settings), 5 minutes.
+- [ ] 9. Sound = On, 5 minutes. Then pause (SELECT), Game Settings, Sound: it must say
       "Media Engine on". If it says "failed", note the reason shown below the list.
-- [ ] 9b. Advanced Options, Audio Rate Match: play a slow scene (Majora's Mask) with Yes, then with No. Games that already
+- [ ] 9b. Advanced Settings, Match Sound Rate: play a slow scene (Majora's Mask) with Yes, then with No. Games that already
       have saved options keep No until you change it.
 - [ ] 10. Speed: put an empty `benchmark.txt` next to EBOOT.PBP, let Super Mario 64, Mario Kart 64 and Majora's Mask
       run 2 minutes each from power-on without touching anything, and keep `bench.log`. Delete `benchmark.txt` after.

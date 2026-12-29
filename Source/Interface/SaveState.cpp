@@ -286,7 +286,7 @@ bool SaveState_LoadFromFile( const std::filesystem::path &filename )
 	stream >> value;
 	if(value != SAVESTATE_PROJECT64_MAGIC_NUMBER)
 	{
-		DBGConsole_Msg(0, "Wrong magic number - savestate could be damaged or not in Daedalus/Project64 format" );
+		DBGConsole_Msg(0, "Wrong magic number - savestate could be damaged or not in PSP64/Project64 format" );
 		return false;
 	}
 	u32 ram_size;

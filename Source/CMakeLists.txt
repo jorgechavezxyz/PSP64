@@ -1,5 +1,5 @@
 	# PSP64 build and packaging changes Copyright (C) 2026 jorgechavezxyz
-	# DaedalusX64 CMake Build File
+	# PSP64 CMake build file, based on the one of DaedalusX64
 # Created and Maintained by Wally 
 # Yes right now this is a mess, hoping to simplify things further in future but please deal with it for now :)
 
@@ -22,7 +22,7 @@ if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
 endif()
 
 
-## if DEBUG is added to the build_daedalus script it will execute teh Debug section otherwise by default do release.
+## if DEBUG is added to the build_psp64 script it will execute teh Debug section otherwise by default do release.
 if(CMAKE_BUILD_TYPE STREQUAL "Debug")
 	message("Debug Build")
 
@@ -270,7 +270,7 @@ link_libraries(ZLIB::ZLIB)
 
 add_definitions(-D_USE_MATH_DEFINES)
 
-	## Daedalus Core Build
+	## Core Build
 		add_subdirectory(Core)
 		add_subdirectory(Debug)
 		add_subdirectory(DynaRec)

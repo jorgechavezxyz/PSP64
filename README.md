@@ -1,48 +1,102 @@
-# PSP64 1.0.0
+# PSP64
 
-PSP64 is a Nintendo 64 emulator for PSP, based on DaedalusX64 and maintained by jorgechavezxyz. This is the first release line under the PSP64 name. Current version: 1.0.0 RC5, a pre-release. See [CHANGELOG.md](CHANGELOG.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
+A Nintendo 64 emulator for the PSP. It is based on DaedalusX64 and carries a reworked recompiler, new graphics code, fixes from
+mupen64plus and simpler menus. Maintained by jorgechavezxyz.
 
-Copyright (C) 2026 jorgechavezxyz
+**[Download the latest version](https://github.com/jorgechavezxyz/daedalus/releases/latest)** ·
+[What changed](CHANGELOG.md) · [Known issues](KNOWN_ISSUES.md) · [Roadmap](ROADMAP.md)
 
-## Credits and license
+## Speed on a real PSP
 
-PSP64 by jorgechavezxyz — based on DaedalusX64 (DaedalusX64 Team, StrmnNrmn), with fixes from mupen64plus; audio HLE by Azimer.
+100% is the speed of a real N64. These were measured on a PSP at 333 MHz by an automatic test that presses the buttons by itself,
+**with sound off**:
 
-The original project and its notices remain intact. This derivative is released under GPL-2.0-or-later. See [copying.txt](Data/copying.txt) for the full license text. GBAdhoc was used as a design reference for the menu redesign; no GBAdhoc code was copied.
+| Game | 2026-12-24 (test7) | 2026-12-28 (test17) |
+| --- | --- | --- |
+| Super Mario 64 | 154% | **166%** |
+| Mario Kart 64 | 88% | **101%** |
+| Majora's Mask | 100% | **118%** |
 
-Upstream acknowledgements retained from the DaedalusX64 project:
+- These are averages of one run per game. In Majora's Mask, 7 of 100 seconds were under 95%, the slowest at 40%.
+- The numbers are from the code of 1.0.0 RC4. Version 1.0.0 has since only been checked in PPSSPP, which says nothing about PSP speed.
+- With sound on it is slower. How much has not been measured yet.
 
-- StrmnNrmn, DaedalusX64 Team, 71M, Azimer, Exophase, hlide, laxer3A, Lemmy, Lkb, Raphael, Schibo, Zilmar, Kreationz, Howard0Su, Salvy, Corn, Chilly Willy, Maxi_Jack, Wally, z2442, MasterFeizz, Xerpi, Rinnegatamante, TheOfficialFloW, TheMrIron2, mrneo240, re4thewin, motolegacy and fjtrujy.
-- mupen64plus developers for the upstream fixes incorporated here.
+### Compared with DaedalusX64
 
-Original project: [DaedalusX64](https://github.com/DaedalusX64/daedalus). PSP64 project: [github.com/jorgechavezxyz/daedalus](https://github.com/jorgechavezxyz/daedalus).
+Not measured yet. [Tools/compare](Tools/compare/README.md) plays the same games, with sound, in the last official release
+(DaedalusX64 1.1.8, 2019) and in PSP64 on the same PSP. The results will be added here when it has run.
 
-## Install on PSP
+## What is different from DaedalusX64
 
-Copy `PSP/GAME/PSP64` from the package to the Memory Stick or PSP Go storage. Put your own `.z64`, `.n64` or `.v64` files in `PSP/GAME/PSP64/Roms`. PSP64 includes no ROM images. ARK users need homebrew high memory enabled to use the full memory available on PSP-2000/3000/Go.
+- **More games run.** 291 games were run with automatic button presses in PPSSPP, and the ones that stopped were fixed (Killer Instinct
+  Gold still freezes now and then). That is not the same as playing them: about 30 have picture faults, and most were only seen for a
+  few minutes. See the [survey](COMPATIBILITY-SURVEY.md).
+- **Faster.** The recompiler makes shorter code, compiles more instructions, and keeps code it would have thrown away.
+- **Better picture.** Fog, clip areas and full texture memory are handled, and there are new microcodes for games that drew nothing.
+- **Safer.** A crash that switched the PSP off has not come back since its fix, and save files are written so that a failure cannot destroy the old one.
+- **Simpler menus.** Plain names, a short explanation for each setting, and changes are kept when you go back. English and 11 translations, some of
+  them incomplete.
 
-When upgrading from DaedalusX64, copy `Roms/`, `SaveGames/`, `SaveStates/`, `ControllerConfigs/` and `Preferences` from the old `PSP/GAME/DaedalusX64` folder into `PSP/GAME/PSP64`. Keep a backup of saves before upgrading.
+## Install
+
+You need a PSP with custom firmware.
+
+1. Unzip the download and copy the `PSP64` folder to `PSP/GAME/` on the memory card (or the PSP Go's storage).
+2. Put your own games (`.z64`, `.n64` or `.v64`) in `PSP/GAME/PSP64/Roms`. PSP64 comes without games. Unpack ZIP files first.
+3. With ARK, switch on high memory for homebrew. It gives PSP64 all the memory of a PSP-2000, 3000 or Go.
+
+Coming from DaedalusX64? Copy `Roms`, `SaveGames`, `SaveStates` and `ControllerConfigs` from your old folder into the PSP64 folder.
+Keep a backup of your saves. Better start with fresh settings: the new defaults are the fastest ones.
+
+## Controls
+
+| N64 | PSP |
+| --- | --- |
+| Stick | Analog stick |
+| A, B, Z | Cross, Square, Triangle |
+| L, R, Start | L, R, Start |
+| C buttons | Directional buttons |
+| Control pad | Circle + directional buttons |
+| PSP64's menu | Select |
+
+Other layouts: Game Settings, Controls.
+
+## Settings
+
+The defaults are the fastest settings, so there is nothing to tune first. Two things you may want to change:
+
+- **Sound is off**, because games run faster without it. Switch it on in Game Settings. "On" uses the PSP's second processor.
+- **Frame Skip is off.** It shows fewer pictures. Try it in a game that is too slow.
+
+"Load Games: Completely" puts the whole game in memory if it fits, so the memory card is not read while you play. Starting a game takes
+longer. If you used an earlier version, your old choice is kept.
+
+## Problems?
+
+Look at [KNOWN_ISSUES.md](KNOWN_ISSUES.md) first. In a report, name the game and its region, your PSP model and firmware, and what you did.
 
 ## Build
 
-Use the PSPDEV toolchain and run:
+With the [PSPDEV](https://pspdev.github.io) toolchain:
 
 ```sh
 export PSPDEV=$HOME/pspdev
 export PATH=$PSPDEV/bin:$PATH
-cmake -S . -B build-psp64 -DCMAKE_TOOLCHAIN_FILE=$PSPDEV/psp/share/pspdev.cmake -DCMAKE_BUILD_TYPE=Release
-cmake --build build-psp64 -j8
-cmake --install build-psp64 --prefix install-psp64
+sh Tools/package_psp64.sh          # makes packages/PSP64-v1.0.0.zip
 ```
 
-The PSP install tree is `install-psp64/PSP64`. Internal CPU, graphics and emulator identifiers retain their upstream names where changing them would create unnecessary churn.
+- [Tools/autotest](Tools/autotest/README.md): the speed test on a PSP. [Tools/compare](Tools/compare/README.md): against DaedalusX64.
+- [CONTRIBUTING.md](CONTRIBUTING.md): checks in PPSSPP. Its results are never PSP results.
 
-## Regression workflow
+## Credits and license
 
-`Tools/regress.sh <eboot-a> <eboot-b> <outdir>` runs paired PPSSPP interpreter checks (A and B of each game side by side, 4 emulators at once, private folders and settings) and writes `report.md`. Add `--quick` for the 5-game, 30-second tier used on every change; the full 15-game suite runs before a change lands. ROMs come from local `ppsspp-run/DaedalusX64/{Roms,Lib}` files. The v12 test control is `../results/baselines/v12-shotlog-2026-12-03/`; the v12 release EBOOT and original v12 test EBOOT remain unchanged. See CONTRIBUTING.md for details. **The full Phase 0 gate is incomplete:** JPCSP recompiler, CPU-test and scripted UI reference checks are reported NOT RUN and the script exits nonzero until they are integrated and pass.
+PSP64 is Copyright (C) 2026 jorgechavezxyz, and stands on the work of others:
 
-PPSSPP runs the recompiler since 2026-12-03. No emulator results should be treated as real PSP verification.
+- [DaedalusX64](https://github.com/DaedalusX64/daedalus) by StrmnNrmn and the DaedalusX64 Team. Sound emulation by Azimer.
+- StrmnNrmn, DaedalusX64 Team, 71M, Azimer, Exophase, hlide, laxer3A, Lemmy, Lkb, Raphael, Schibo, Zilmar, Kreationz, Howard0Su, Salvy,
+  Corn, Chilly Willy, Maxi_Jack, Wally, z2442, MasterFeizz, Xerpi, Rinnegatamante, TheOfficialFloW, TheMrIron2, mrneo240, re4thewin,
+  motolegacy and fjtrujy.
+- The mupen64plus developers, for the fixes used here, and GLideN64 for the ZSort microcodes.
+- GBAdhoc, as an example for the menus. No code was copied.
 
-## Current hardware status
-
-An automatic test build with RC4's code (test17, 2026-12-28) ran three games on a real PSP with sound off: Super Mario 64 at 166% of full speed, Mario Kart 64 at 101% and Majora's Mask at 118%. RC5 was only checked in PPSSPP. The other games, the menus and sound were last checked in PPSSPP only or in older versions. Before a release, verify startup, menus, five minutes of play in three games, save-state save/load, synchronous and asynchronous audio, and the battery/clock header on a PSP 3000.
+Released under GPL-2.0-or-later: see [copying.txt](Data/copying.txt). PSP64 is not affiliated with Nintendo or Sony.

@@ -33,6 +33,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "UITheme.h"
 #include "UIScreen.h"
 #include "UISetting.h"
+#include "UICommand.h"
+#include "UISpacer.h"
 #include "Menu.h"
 
 
@@ -40,6 +42,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Utility/FramerateLimiter.h"
 #include "Interface/Preferences.h"
 
+#include "Utility/Paths.h"
 #include "Utility/Translate.h"
 
 #include "Input/InputManager.h"
@@ -74,8 +77,8 @@ namespace
 					{
 					case VT_UNSCALED_4_3:	return "4:3 no overscan (640x448)";
 					case VT_SCALED_4_3:		return "4:3 overscan (658x460)";
-					case VT_FULLSCREEN:		return "16:9 stretch (720x460)";
-					case VT_FULLSCREEN_HD:	return "16:9 (720x460)";
+					case VT_FULLSCREEN:		return "Full screen (720x460)";
+					case VT_FULLSCREEN_HD:	return "Widescreen (720x460)";
 					}
 					#ifdef DAEDALUS_DEBUG_CONSOLE
 					DAEDALUS_ERROR( "Unhandled viewport type" );
@@ -88,8 +91,8 @@ namespace
 					{
 					case VT_UNSCALED_4_3:	return "4:3 no overscan (528x448)";
 					case VT_SCALED_4_3:		return "4:3 overscan (542x460)";
-					case VT_FULLSCREEN:		return "16:9 stretch (720x460)";
-					case VT_FULLSCREEN_HD:	return "16:9 (720x460)";
+					case VT_FULLSCREEN:		return "Full screen (720x460)";
+					case VT_FULLSCREEN_HD:	return "Widescreen (720x460)";
 					}
 						#ifdef DAEDALUS_DEBUG_CONSOLE
 					DAEDALUS_ERROR( "Unhandled viewport type" );
@@ -101,10 +104,10 @@ namespace
 			{
 				switch( gGlobalPreferences.ViewportType )
 				{
-				case VT_UNSCALED_4_3:	return "4:3 unscaled (320x240)";
-				case VT_SCALED_4_3:		return "4:3 scaled (362x272)";
-				case VT_FULLSCREEN:		return "16:9 stretch (480x272)";
-				case VT_FULLSCREEN_HD:	return "16:9 (480x272)";
+				case VT_UNSCALED_4_3:	return "Original (320x240)";
+				case VT_SCALED_4_3:		return "4:3 (362x272)";
+				case VT_FULLSCREEN:		return "Full screen (480x272)";
+				case VT_FULLSCREEN_HD:	return "Widescreen (480x272)";
 				}
 					#ifdef DAEDALUS_DEBUG_CONSOLE
 				DAEDALUS_ERROR( "Unhandled viewport type" );
@@ -147,12 +150,13 @@ namespace
 		{
 		}
 
-		virtual	void		OnNext()		{ if (gGlobalPreferences.Language < Translate_Number() ) gGlobalPreferences.Language++; }
-		virtual	void		OnPrevious()	{ if (gGlobalPreferences.Language > 0) gGlobalPreferences.Language--; }
+		virtual	void		OnNext()		{ Choose( gGlobalPreferences.Language < Translate_Number() ? gGlobalPreferences.Language + 1 : 0 ); }
+		virtual	void		OnPrevious()	{ Choose( gGlobalPreferences.Language > 0 ? gGlobalPreferences.Language - 1 : Translate_Number() ); }
 
-		virtual	void			OnSelected()
+		static void			Choose( u32 language )
 		{
-			Translate_Read( gGlobalPreferences.Language, "Languages/");
+			gGlobalPreferences.Language = language;
+			Translate_Read( language, "Languages/" );	// English has no file: this only unloads the last one
 		}
 		virtual const char *	GetSettingName() const
 		{
@@ -160,53 +164,6 @@ namespace
 		}
 	};
 
-
-	class CResetSetting : public CUISetting
-	{
-	public:
-		CResetSetting(  CUIContext * p_context, const char * name, const char * description )
-			:	CUISetting( name, description )
-			,	mpContext( p_context )
-		{
-		}
-
-		virtual	void			OnSelected()
-		{
-			if(gShowDialog->Render( mpContext,"Reset HLE cache?", false) )
-			{
-		
-				if(gShowDialog->Render( mpContext,"Reset settings?", false) )
-				{
-					std::filesystem::remove("preferences.ini");
-					std::filesystem::remove("rom.db");
-					ThreadSleepMs(1000);	//safety wait for s
-
-					gShowDialog->Render( mpContext,"PSP64 will exit now",true);
-
-					exit(0);
-				}
-			}
-			if(gShowDialog->Render( mpContext,"Reset settings?", false) )
-			{
-				std::filesystem::remove("preferences.ini");
-				std::filesystem::remove("rom.db");
-
-				ThreadSleepMs(1000);	//safety wait for s
-
-				gShowDialog->Render( mpContext,"PSP64 will exit now",true);
-
-				exit(0);
-			}
-		}
-
-		virtual const char *	GetSettingName() const
-		{
-			return "Press X to Start";
-		}
-
-	private:
-		CUIContext *			mpContext;
-	};
 
 	class CColorSetting : public CUISetting
 	{
@@ -240,26 +197,6 @@ namespace
 		}
 	};
 
-	class CInfoSetting : public CUISetting
-	{
-	public:
-		CInfoSetting(  const char * name, const char * description )
-			:	CUISetting( name, description )
-		{
-		}
-
-		virtual	void		OnNext()		{ gGlobalPreferences.DisplayFramerate = !gGlobalPreferences.DisplayFramerate; }
-		virtual	void		OnPrevious()	{ gGlobalPreferences.DisplayFramerate = !gGlobalPreferences.DisplayFramerate; }
-
-		virtual const char *	GetSettingName() const
-		{
-			if ( gGlobalPreferences.DisplayFramerate )
-				return "FS + VB + SYNC";
-			else
-				return "None";
-		}
-	};
-
 }
 
 class IGlobalSettingsComponent : public CGlobalSettingsComponent
@@ -275,6 +212,8 @@ class IGlobalSettingsComponent : public CGlobalSettingsComponent
 		virtual std::vector<UITheme::Hint>	GetHints() const				{ return UITheme::ElementHints( mElements.GetSelectedElement() ); }
 
 	private:
+		void						ResetSettings();
+
 		CUIElementBag				mElements;
 };
 
@@ -296,43 +235,55 @@ IGlobalSettingsComponent::IGlobalSettingsComponent( CUIContext * p_context )
 :	CGlobalSettingsComponent( p_context )
 {
 
-	mElements.Add(std::make_unique<CInfoSetting>( "Display Info", "Whether to show additional info while the rom is running. Some modes are only available in DEBUG mode") );
-	mElements.Add(std::make_unique<CViewPortSetting>( "Viewport Size", "The size of the viewport on the PSP." ) );
-
+	mElements.Add(std::make_unique<CViewPortSetting>( "Screen Size", "The size and shape of the picture." ) );
 #if DAEDALUS_PSP
 	if (HAVE_DVE && PSP_TV_CABLE > 0)
 	{
-		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.TVEnable, "TV Output", "Whether to direct the video to the TV out. Restart PSP64 after turning this on.", "Yes", "No" ) );
-		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.TVLaced, "TV Interlaced", "Whether the TV needs interlaced output.", "Yes", "No" ) );
-		mElements.Add(std::make_unique<CTVTypeSetting>( "TV Type", "The aspect ratio of the TV." ) );
+		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.TVEnable, "TV Output", "Shows the picture on a TV connected by cable. Restart PSP64 after turning this on.", "On", "Off" ) );
+		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.TVLaced, "TV Interlaced", "For TVs that need an interlaced picture.", "On", "Off" ) );
+		mElements.Add(std::make_unique<CTVTypeSetting>( "TV Type", "The shape of the TV." ) );
 	}
 	else
 	{
 		gGlobalPreferences.TVEnable = false;
 	}
 #endif
-	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.ForceLinearFilter,"Force Linear Filter", "Enable to force linear filter, this can improve the look of textures", "Yes", "No" ) );
-	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.RumblePak,"Controller add-on", "Enable either MemPak or RumblePak.", "RumblePak", "MemPak" ) );
-	// mElements.Add(std::make_unique<CAdjustDeadzoneSetting>( mpContext, "Stick Deadzone", "Adjust the size of the deadzone applied to the PSP stick while playing. Press Start/X to edit." ) );
+	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.DisplayFramerate, "Show Speed", "Shows the speed and the frame rate while you play.", "On", "Off" ) );
+	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.ForceLinearFilter, "Smooth Textures", "Softens textures that games draw with sharp edges.", "On", "Off" ) );
+	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.RumblePak, "Controller Pak", "What is plugged into the N64 controller. Many games save to the Memory Pak.", "Rumble Pak", "Memory Pak" ) );
 
 #if DAEDALUS_PSP
-	if (PSP_IS_SLIM) 
-		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.LargeROMBuffer, "ROM Buffering Mode", "File Cache, faster ROM boot but can stutter due to MS reads. ROM Buffer, no stutter but long boot time loading whole ROM into memory. Takes effect only @ ROM boot.", "File Cache", "ROM Buffer" ) );
+	if (PSP_IS_SLIM)
+		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.LargeROMBuffer, "Load Games", "Completely: starts slower, plays smoothest. While playing: starts faster, can stutter. Used from the next game on.", "While playing", "Completely" ) );
 #endif
 
 #ifdef DAEDALUS_DEBUG_DISPLAYLIST
 	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.HighlightInexactBlendModes, "Highlight Inexact Blend Modes",	"Replace inexact blend modes with a placeholder texture.", "Yes", "No" ) );
 	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.CustomBlendModes, "Use Custom Blend Modes",	"Debugging tool to disable custom blendmodes.", "Yes", "No" ) );
 #endif
-	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.BatteryWarning, "Low Battery Warning",	"Whether to warn when the battery is low.", "Yes", "No" ) );
-	mElements.Add(std::make_unique<CColorSetting>( "GUI Color", "Accent colour used for the selection, tabs and scrollbars." ) );
-	mElements.Add(std::make_unique<CLanguage>( "Language", "Press X to load language" ) );
-	mElements.Add(std::make_unique<CResetSetting>( mpContext, "Reset Settings", "Will guide you to reset preferences to default, and hle cache files. Note : emulator will exit if resetting settings" ) );
-
+	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.BatteryWarning, "Low Battery Warning", "Tells you when the battery is almost empty.", "On", "Off" ) );
+	mElements.Add(std::make_unique<CColorSetting>( "Menu Color", "The color of these menus." ) );
+	mElements.Add(std::make_unique<CLanguage>( "Language", "The language of these menus." ) );
+	mElements.Add(std::make_unique<CUISpacer>( 6 ) );
+	mElements.Add(std::make_unique<CUICommandImpl>( std::bind( &IGlobalSettingsComponent::ResetSettings, this ), "Reset All Settings", "Puts the settings of PSP64 and of every game back. Your saves stay. PSP64 closes afterwards." ) );
 }
 
 
 IGlobalSettingsComponent::~IGlobalSettingsComponent() {}
+
+
+void	IGlobalSettingsComponent::ResetSettings()
+{
+	if( !gShowDialog->Render( mpContext, "Reset all settings?", false ) )
+		return;
+
+	std::filesystem::remove( setBasePath( "Preferences.ini" ) );
+	std::filesystem::remove( setBasePath( "rom.db" ) );		// The list of known games is made again
+	ThreadSleepMs( 1000 );	// Let the card finish
+
+	gShowDialog->Render( mpContext, "Done. PSP64 will close now.", true );
+	exit( 0 );
+}
 
 
 void	IGlobalSettingsComponent::Update( float elapsed_time [[maybe_unused]], const glm::vec2 & stick [[maybe_unused]], u32 old_buttons, u32 new_buttons )

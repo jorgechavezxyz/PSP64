@@ -36,21 +36,18 @@ ee5b9cf1,([ ]) -> Options
 b7ca4f3e,Options Générales
 051a94d5,Roms
 9b692907,Sélectionner une Rom
-c1170d2b,Sauvegarder
+10cafd77,Sauvegarder
 993f73ff,À propos
-a786de62,Daedalus ne trouve aucune ROM à lancer.
+a786de62,PSP64 ne trouve aucune ROM à lancer.
 6a48f1a1,Vous pouvez ajouter les roms dans un dossier \nnommé \\N64\\ à la racine de votre carte mémoire
 df73ecf1,Ou directement dans le dossier approprié.
-d72277a0,Daedalus reconnait différent \ntypes d'extensions,
+d72277a0,PSP64 reconnait différent \ntypes d'extensions,
 4f01e7b5,Incluant \n.zip, .z64, .v64, .rom, .bin, .pal, .usa et .jap.
-bdd1275c,Éditer les Préférences
-ba9c614e,Options avancées
+54adeb27,Éditer les Préférences
+936f3d3b,Options avancées
 7f8644c8,Cheats
-e8ad4e74,Lancer l'émulation
-85b79ea0,Éditer les options pour cette rom.
-e6fa21a3,Éditer les options avancées pour cette rom.
-037a6ee9,Activer et sélectionner les Cheat pour cette rom.
-88f3a4c2,Lancer l'émulation de cette rom.
+683b823e,Activer et sélectionner les Cheat pour cette rom.
+de81b962,Lancer l'émulation de cette rom.
 bfb757ff, Choisir un emplacement pour sauvegarder
 4bd9a865,Choisir un emplacement pour le chargement.
 11183fe7,Il n'y a pas de sauvegarde à charger.
@@ -58,26 +55,25 @@ bfb757ff, Choisir un emplacement pour sauvegarder
 7d24bdfa,Choisir un emplacement pour le chargement [X:Charger O:Retour []:effacer]
 26145f81,Appuyez sur triangle pour effacer cette sauvegarde
 0981b45a,fente
-1670fc01,<vide>
 6c81a8ee,Sauvegarde...
 d44916e4,Chargement...
 24f6055a,Mettre en pause
 57d4e678,Choisissez un emplacement pour sauvegarder
 da257eb4,Sauvegarder
-284f6577,charger/Effacer la sauvegarde
+8abd4485,charger/Effacer la sauvegarde
 27df9ed3,Capture d'écran
-bb5092ca,Sauvegarder l'état actuel
-24312e7d,Restaurer ou effacer une sauvegarde.
+be49e07d,Sauvegarder l'état actuel
+e8913f4a,Restaurer ou effacer une sauvegarde.
 cdec8d9c,Prendre une capture d'écran au retour.
-4aaa99d7,Reprendre l'émulation
-1e25cde5,Retourner au menu principal
-79139258,Retourner au menu principal?
+228d0ee9,Reprendre l'émulation
+e3d2baa1,Retourner au menu principal
+cc42a30c,Retourner au menu principal?
 17beb20d,Copyright (C) 2008-2012 DaedalusX64 Team
 191b0de3,Copyright (C) 2001-2009 StrmnNrmn
 b27fe8d9,Audio HLE codé par Azimer
 82a39ef2,Pour les News et MAJ rendez-vous sur:
-8eb50a08,Désactivé
-34fcd0e7,Activé
+000c749b,Désactivé
+00001f99,Activé
 11240414,Asynchrone
 af304fb7,Synchrone
 ec4156ec,Inconnu
@@ -85,14 +81,14 @@ ec4156ec,Inconnu
 000e02bd,Oui
 930db968,Vitesse d'émulation 100%
 e265bfa8,Vitesse d'émulation 50%
-55eef632,Vérifications des textures
-ce12dd96,Nombre de Frame ignoré
+dccfc4df,Vérifications des textures
+492a0db2,Nombre de Frame ignoré
 05985a81,Zoom
-492c372a,Limiter la vitesse d'émulation
-d62ec48b,Améliorer la recompilation des données
-477417d2,Niveau d’émulation supérieur (rapide)
-9a686c92,Audio
-28675d34,Controlleur
+aadef32c,Limiter la vitesse d'émulation
+2544996a,Améliorer la recompilation des données
+47c68c0e,Niveau d’émulation supérieur (rapide)
+09b1cb2d,Audio
+1dcadb98,Controlleur
 e3a9b7b3,Vérification des textures entre chaque frames.\nDésactivé pour améliorer la vitesse d'émulation au dépend de la qualité de l'image \n(à noter quelques bug graphiques avec certaine ROMS.
 37ee9082,Cela détermine le nombre de Frame à ignorer avant d'afficher une nouvelle frame. \nAugmenter cette valeur permet un léger gain de vitesse, \nmais peut provoquer des saccades pendant le jeu.
 74b87a6d,Agrandir la taille de l’écran, la valeur par défaut est 100%.
@@ -100,23 +96,17 @@ b950b01f,Limite la fréquence de rafraîchissement a 50/25Hz (PAL) ou 60/30Hz (N
 48917b8a,Recompilation Dynamique donne une importante amélioration de la vitesse d'émulation.
 ad549ea7,Utiliser fonction de traitement parallèle pour le traitement des données (rapide) \nau lieu de la simple (lent) \n(Attention, cela peut causer des crash/bug sur certaine ROMs).
 e0366a74,Activer ou désactiver le son, soit asynchrone(rapide/saccadé) ou synchrone(lent).
-487f2ed5,Sauvegarder & Quitter
 54a93276,Annuler
-beb13b0c,Confirmer les changements et quitter.
-442b79c8,Annuler les changements et quitter.
-2462a960,Préférences/option de la rom
-4c3230e6,Activer les Codes
+798b6945,Activer les Codes
 c6aa2aab,Choisir la fréquence des codes
 04564e07,Utiliser ou non les codes de cette ROM
 b5ca15d7,Plus la valeur est grande, plus les code seront efficace \nmais cela demandera plus de ressource, \net certain code risque de ne plus fonctionner
-276e1699,Aucun cheat trouvé
-48119424,4:3 non redimensionné (320x240)
-c9a48cf8,4:3 redimensionné (362x272)
-c4d3e6cb,Plein écran (480x272)
-1cadb15b,Réinitialise les données HLE?
-8ade5a3b,Réinitialise les paramètres ?
-7c43b365,Daedalus doit quitter maintenant
-22bc6816,Appuyer X pour démarrer
+fe80af02,Aucun cheat trouvé
+3048dda5,4:3 non redimensionné (320x240)
+184ad4e4,4:3 redimensionné (362x272)
+10fa5997,Plein écran (480x272)
+96b2b1a4,Réinitialise les paramètres ?
+7c43b365,PSP64 doit quitter maintenant
 02123b1a,Classic
 a00e4b11,Noir
 000cebbf,Rouge
@@ -128,38 +118,37 @@ b85ffe49,Turquoise
 a0d31d90,Violet
 046e1a7f,Gris
 04dbb2b8,Aucun
-4d60c1e6,Afficher les Info
-d45b8b73,Taille de l'écran
-49ff4d2c,Forcer le filtrage linéaire
-f096e88f,Controller add-on
+1e69db66,Afficher les Info
+ca5a979f,Taille de l'écran
+7d9b2e36,Forcer le filtrage linéaire
+d53ab014,Controller add-on
 2cd3ab78,Zone morte du stick
 23d8d78c,Utilisation d'un buffer large
 d228ec17,Avertissement batterie faible
 2e167ec2,Style du GUI
-ca887fd8,Couleur du GUI
-6a4df2ac,Réinitialiser les paramètres 
+265bce08,Couleur du GUI
+406903c1,Réinitialiser les paramètres 
 a3bdb5f5,Afficher des informations additionnelles lors de l'émulation. Quelques une \nd'entre elles sont uniquement disponible dans le mode DEBUG
-1bfe167d,Taille de l'écran
+c4d4ad60,Taille de l'écran
 7f9bdebd,Activer pour forcer le filtrage linéaire, cela peut améliorer la qualité des textures
 b4478cb3,Activer le MemPak ou le RumblePak
 a342ced3,Ajuster la taille de la zone morte du stick lors du jeu. Pour éditer appuyez Start/X.
 67c8709b,Désactiver pour diminuer le temps de chargement mais risque de ralentissement lors de changement de vue avec les ROMs de grande taille.  Devient effective que lors des chargements.
-a53edd7e,Daedalus vous avertis lorsque la batterie est faible
+a53edd7e,PSP64 vous avertis lorsque la batterie est faible
 48580c6c,Vous serez guidé pour réinitialiser les paramètres par défaut, et le cache HLE \nNote : l'émulateur sera fermé si vous réinitialisez les paramètres
 e1134e27,Optimisation de la mémoire
-f1da3d39,Forcer le taux de rafraichissement
+ce9ed477,Forcer le taux de rafraichissement
 c75e1b17,Optimisation de boucle dynamique
 679a7a90,Traitement des données en continue
-5936df5c,Ajustement du ratio de la vidéo
-931034db,Ajustement du ratio de l'audio
-73180dbe,Fog Emulation (expérimentale)
+d83fbd10,Ajustement du ratio de la vidéo
+e6453f4e,Ajustement du ratio de l'audio
+86918cef,Fog Emulation (expérimentale)
 d64510cd,Activer pour un gain de vitesse (attention, cela peut provoquer des bugs \net des crashs avec certaines ROMs).
 6be51f9b,Forcer le vidage de la mémoire avant d'afficher l'image à l'écran
 cae93146,Activer le traitement des données en continue pour un gain de vitesse  \n(Fonctionne pour la plupart des ROMs)
 b0b8ff1a,Activer ajustement du ratio de l'audio (moins de grésillement)
 1213a2e9,Activer ajustement du ratio de la vidéo (Certaines ROMS saccaderons moins )
 1a61c1b8,Activer ou de désactiver fog émulation \n(Expérimental, ne marche que pour quelques jeux)
-ba9c614e,Options avancées
 3580e011,Ajuster la taille maximal ou minimal de la deadzone. \nfléche du Haut/du Bas: Agrandir ou réduire la deadzone. \nGauche/Droite: Sélectionner la taille maximale ou minimale de la deadzone. \nTriangle: Réinitialiser par défaut. Start/X: Confirmer. Select/Ronds: Annuler
 f3a27e37,Ajuster la zone morte du Stick
 f4d401e4,Selectionner Langage

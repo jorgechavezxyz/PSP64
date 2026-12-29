@@ -57,12 +57,12 @@ class ICheatOptionsScreen : public CCheatOptionsScreen, public CUIScreen
 		virtual bool				IsFinished() const									{ return mIsFinished; }
 
 	private:
-		void				OnConfirm();
-		void				OnCancel();
+				void				OnBack();
 		RomID						mRomID;
 		std::string					mRomName;
 		SRomPreferences				mRomPreferences;
 		bool						mIsFinished;
+	bool						mChanged = false;
 		CUIElementBag				mElements;
 };
 
@@ -106,7 +106,7 @@ public:
 	}
 	virtual const char *	GetSettingName() const
 	{
-		return codegrouplist[mIndex].active ? "Enabled" : "Disabled";
+		return codegrouplist[mIndex].active ? "On" : "Off";
 	}
 
 private:
@@ -115,22 +115,6 @@ private:
 };
 
 
-class CCheatNotFound : public CUISetting
-	{
-	public:
-		CCheatNotFound(  const char * name )
-			:	CUISetting( name, "" )
-		{
-		}
-		// Always show as read only when no cheats are found
-		virtual bool			IsReadOnly()	const	{ return true; }
-		virtual bool			IsSelectable()	const	{ return false; }
-		virtual	void			OnSelected()			{ }
-
-		//virtual	void			OnSelected(){}
-
-		virtual const char *	GetSettingName() const	{ return "Disabled";	}
-	};
 
 
 CCheatOptionsScreen::~CCheatOptionsScreen() {}
@@ -165,30 +149,22 @@ ICheatOptionsScreen::ICheatOptionsScreen( CUIContext * p_context, const RomID & 
 	// We always parse the cheat file when the cheat menu is accessed, to always have cheats ready to be used by the user without hassle
 	// Also we do this to make sure we clear any non-associated cheats, we only parse once per ROM access too :)
 	//
-	CheatCodes_Read( mRomName.c_str(), "Daedalus.cht", mRomID.CountryID );
+	CheatCodes_Read( mRomName.c_str(), CheatCodes_FileName(), mRomID.CountryID );
 
-	mElements.Add(std::make_unique<CBoolSetting>( &mRomPreferences.CheatsEnabled, "Enable Cheat Codes", "Whether to use cheat codes for this ROM", "Yes", "No" ) );
-
-	// ToDo: add a dialog if cheatcodes were truncated, aka MAX_CHEATCODE_PER_GROUP is reached
-	for(u32 i = 0; i < MAX_CHEATCODE_PER_LOAD; i++)
+	if( codegroupcount == 0 )
 	{
-		// Only display the cheat list when the cheatfile been loaded correctly and there were cheats found
-		if(codegroupcount > 0 && codegroupcount > i)
-		{
-			// Generate list of available cheatcodes
-			mElements.Add(std::make_unique<CCheatType>( i, codegrouplist[i].name, &mRomPreferences.CheatsEnabled, codegrouplist[i].note ) );
-		}
-		else
-		{
-			//mElements.Add( new CCheatNotFound("No cheat codes found for this entry", "Make sure codes are formatted correctly for this entry. Daedalus supports a max of eight cheats per game." ) );
-			mElements.Add(std::make_unique<CCheatNotFound>("No cheat codes found for this entry" ) );
-		}
+		mElements.Add(std::make_unique<CUICommandDummy>( "No cheats for this game", "" ) );
+		return;
 	}
 
+	mElements.Add(std::make_unique<CBoolSetting>( &mRomPreferences.CheatsEnabled, "Use Cheats", "Turn this on, then choose cheats below. Cheats can break games: save first.", "On", "Off" ) );
+	mElements.Add(std::make_unique<CUISpacer>( 6 ) );
 
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&ICheatOptionsScreen::OnConfirm, this ), "Save & Return", "Confirm changes to settings and return." ) );
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&ICheatOptionsScreen::OnCancel, this ), "Cancel", "Cancel changes to settings and return." ) );
-
+	// ToDo: add a dialog if cheatcodes were truncated, aka MAX_CHEATCODE_PER_GROUP is reached
+	for( u32 i = 0; i < MAX_CHEATCODE_PER_LOAD && i < u32( codegroupcount ); i++ )
+	{
+		mElements.Add(std::make_unique<CCheatType>( i, codegrouplist[i].name, &mRomPreferences.CheatsEnabled, codegrouplist[i].note ) );
+	}
 }
 
 
@@ -210,7 +186,7 @@ void	ICheatOptionsScreen::Update( float elapsed_time [[maybe_unused]], const glm
 
 		if( pressed & PSP_CTRL_CIRCLE )
 		{
-			OnCancel();
+			OnBack();
 			return;
 		}
 		if( pressed & PSP_CTRL_UP )
@@ -228,14 +204,17 @@ void	ICheatOptionsScreen::Update( float elapsed_time [[maybe_unused]], const glm
 			if( pressed & PSP_CTRL_LEFT )
 			{
 				element->OnPrevious();
+				mChanged = true;
 			}
 			if( pressed & PSP_CTRL_RIGHT )
 			{
 				element->OnNext();
+				mChanged = true;
 			}
 			if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
 			{
 				element->OnSelected();
+				mChanged = true;
 			}
 		}
 	}
@@ -245,7 +224,7 @@ void	ICheatOptionsScreen::Update( float elapsed_time [[maybe_unused]], const glm
 void	ICheatOptionsScreen::Render()
 {
 	std::vector<UITheme::Hint> hints = UITheme::ElementHints( mElements.GetSelectedElement() );
-	hints.push_back( { UITheme::G_CIRCLE, "Cancel" } );
+	hints.push_back( { UITheme::G_CIRCLE, "Back" } );
 
 	UITheme::DrawBackground( mpContext );
 	mpContext->SetFontStyle( CUIContext::FS_REGULAR );
@@ -270,18 +249,14 @@ void	ICheatOptionsScreen::Run()
 }
 
 
-void	ICheatOptionsScreen::OnConfirm()
+// Changes are kept when leaving the page. The card is only written when something changed.
+void	ICheatOptionsScreen::OnBack()
 {
-	CPreferences::Get()->SetRomPreferences( mRomID, mRomPreferences );
-
-	CPreferences::Get()->Commit();
-
-	mRomPreferences.Apply();
-
-	mIsFinished = true;
-}
-
-void	ICheatOptionsScreen::OnCancel()
-{
+	if( mChanged )
+	{
+		CPreferences::Get()->SetRomPreferences( mRomID, mRomPreferences );
+		CPreferences::Get()->Commit();
+		mRomPreferences.Apply();
+	}
 	mIsFinished = true;
 }

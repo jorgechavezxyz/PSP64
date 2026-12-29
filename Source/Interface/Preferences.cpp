@@ -182,6 +182,7 @@ bool IPreferences::OpenPreferencesFile( const std::filesystem::path  &filename )
 		if( section->FindProperty( "Language", &property ) )
 		{
 			gGlobalPreferences.Language = Translate_IndexFromName( property->GetValue() );
+			if( gGlobalPreferences.Language != 0 ) Translate_Read( gGlobalPreferences.Language, "Languages/" );
 		}
 		if( section->FindProperty( "GuiColor", &property ) )
 		{
@@ -430,7 +431,7 @@ SGlobalPreferences::SGlobalPreferences()
 ,	CustomBlendModes( true )
 #endif
 ,	BatteryWarning( false )
-,	LargeROMBuffer( true )
+,	LargeROMBuffer( false )	// Load games completely if they fit: no card reads while playing
 ,	ForceLinearFilter( false )
 ,	RumblePak ( false )
 ,	GuiColor( BLACK )
@@ -543,7 +544,7 @@ static const u32 gTextureHashFreqeuncies[] =
 
 static const char * const gTextureHashFreqeuncyDescriptions[] =
 {
-	"Disabled",			//THF_DISABLED = 0,
+	"Off",				//THF_DISABLED = 0,
 	"Every Frame",		//THF_EVERY_FRAME,
 	"Every 2 Frames",	//THF_EVERY_2,
 	"Every 4 Frames",	//THF_EVERY_4,
@@ -603,9 +604,9 @@ const char * Preferences_GetFrameskipDescription( EFrameskipValue value )
 {
 	switch( value )
 	{
-	case FV_DISABLED:		return "Disabled";
-	case FV_AUTO1:			return "Auto 1";
-	case FV_AUTO2:			return "Auto 2";
+	case FV_DISABLED:		return "Off";
+	case FV_AUTO1:			return "Auto";
+	case FV_AUTO2:			return "Auto (stronger)";
 	case FV_1:				return "1";
 	case FV_2:				return "2";
 	case FV_3:				return "3";

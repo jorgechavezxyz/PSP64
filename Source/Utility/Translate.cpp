@@ -47,7 +47,7 @@ struct pTranslate
 	char	*translated;	// Translated string
 };
 
-pTranslate				 text[180];
+pTranslate				 text[256];
 std::vector<std::string> gLanguage;
 //
 // Hash was taken from http://stackoverflow.com/questions/98153/whats-the-best-hashing-algorithm-to-use-on-a-stl-string-when-using-hash-map
@@ -139,6 +139,8 @@ void	Translate_Load( const std::filesystem::path& p_dir )
 		if (dir_entry.is_regular_file() && ( dir_entry.path().extension() == ".lng" || dir_entry.path().extension() == ".LNG" ))
 		{
 			std::string filename = dir_entry.path().stem().string();
+			if (filename[0] == '.')	// "._Spanish.lng", left on the card by macOS
+				continue;
 			gLanguage.push_back(filename);
 		}
 	}
@@ -284,7 +286,7 @@ bool Translate_Read(u32 idx, const std::filesystem::path& dir)
             std::stringstream ss;
             ss << std::hex << hashString;
             ss >> hash;
-			constexpr size_t TEXT_ARRAY_SIZE = 1024; 
+			constexpr size_t TEXT_ARRAY_SIZE = std::size( text );
             size_t len = string.length();
             if (count < TEXT_ARRAY_SIZE) {
                 // Write translated string and hash to array

@@ -117,7 +117,7 @@ else
 {
 	window_flags |= SDL_WINDOW_RESIZABLE;
 }
-	gWindow = SDL_CreateWindow( "Daedalus", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_WIDTH, SCREEN_HEIGHT, window_flags);
+	gWindow = SDL_CreateWindow( "PSP64", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, SCREEN_WIDTH, SCREEN_HEIGHT, window_flags);
 
 	//Create context
 	gContext = SDL_GL_CreateContext( gWindow );

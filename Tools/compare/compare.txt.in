@@ -1,0 +1,76 @@
+# PSP64 against the last official DaedalusX64 (1.1.8, 2019), both as released, with sound.
+# app: folder with the emulator. id: ROM header bytes 0x3B-0x3E. from/to: measured stretch in N64 video frames
+# (VIs) since power-on, 60 = 1 second at full speed. audio: off, async (Media Engine) or sync (main CPU).
+# speedlimit=1 is the normal setting. limit: real seconds before giving up.
+
+[Super Mario 64 on DaedalusX64 1.1.8]
+app=daedalus-1.1.8
+prefs=preferences.ini
+vicounter=11f2ec
+id=NSME
+input=scripts/mario64.txt
+audio=async
+speedlimit=1
+from=4200
+to=7500
+limit=900
+
+[Super Mario 64 on PSP64]
+app=psp64
+prefs=Preferences.ini
+vicounter=@PSP64_VI@
+id=NSME
+input=scripts/mario64.txt
+audio=async
+speedlimit=1
+from=4200
+to=7500
+limit=900
+
+[Mario Kart 64 on DaedalusX64 1.1.8]
+app=daedalus-1.1.8
+prefs=preferences.ini
+vicounter=11f2ec
+id=NKTE
+input=scripts/mariokart.txt
+audio=async
+speedlimit=1
+from=2100
+to=5100
+limit=900
+
+[Mario Kart 64 on PSP64]
+app=psp64
+prefs=Preferences.ini
+vicounter=@PSP64_VI@
+id=NKTE
+input=scripts/mariokart.txt
+audio=async
+speedlimit=1
+from=2100
+to=5100
+limit=900
+
+[Majora's Mask on DaedalusX64 1.1.8]
+app=daedalus-1.1.8
+prefs=preferences.ini
+vicounter=11f2ec
+id=NZSE
+input=scripts/majora.txt
+audio=async
+speedlimit=1
+from=12000
+to=18000
+limit=1800
+
+[Majora's Mask on PSP64]
+app=psp64
+prefs=Preferences.ini
+vicounter=@PSP64_VI@
+id=NZSE
+input=scripts/majora.txt
+audio=async
+speedlimit=1
+from=12000
+to=18000
+limit=1800

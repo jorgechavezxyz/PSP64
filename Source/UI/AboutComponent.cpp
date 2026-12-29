@@ -100,10 +100,9 @@ void	IAboutComponent::Render()
 	for( const auto& str : INFO_TEXT )
 	{
 		centred( y, str, UITheme::Text() );
-		y += line_height;
+		y += str[0] ? line_height : line_height / 2;
 	}
 
 	y += 8 * multipler;
-	centred( y, URL_TEXT_1, UITheme::Accent() );	y += line_height;
-	centred( y, URL_TEXT_2, UITheme::Accent() );
+	centred( y, URL_TEXT_1, UITheme::Accent() );
 }

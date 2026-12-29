@@ -117,7 +117,7 @@ else
 
     // Create the window
     gWindow = SDL_CreateWindow( 
-        "Daedalus - GLES 3.1", 
+        "PSP64 - GLES 3.1", 
         SDL_WINDOWPOS_CENTERED, 
         SDL_WINDOWPOS_CENTERED, 
         SCREEN_WIDTH, 

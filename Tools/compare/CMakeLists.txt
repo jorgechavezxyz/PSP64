@@ -1,0 +1,12 @@
+cmake_minimum_required(VERSION 3.18)
+project(psp64-compare C)
+add_executable(compare main.c)
+option(COMPARE_NO_SYSTEMCTRL "For PPSSPP, which has no custom firmware functions" OFF)
+if(COMPARE_NO_SYSTEMCTRL)
+	target_compile_definitions(compare PRIVATE COMPARE_NO_SYSTEMCTRL)
+else()
+	target_link_libraries(compare PRIVATE pspsystemctrl_user)
+endif()
+target_compile_options(compare PRIVATE -O2 -G0 -Wall -Wno-format)	# -G0: the hooks run with the emulator's gp register
+target_link_libraries(compare PRIVATE pspaudio pspctrl pspdebug pspdisplay pspge psppower m)
+create_pbp_file(TARGET compare TITLE "PSP64 Compare" MEMSIZE 1 BUILD_PRX)

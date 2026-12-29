@@ -145,7 +145,7 @@ ISavestateSelectorComponent::ISavestateSelectorComponent( CUIContext * p_context
 
 void ISavestateSelectorComponent::LoadFolders() {
     u32 folderIndex = 0;
-    const char* const description_text = "Show the savestates of this game.";
+    const char* const description_text = "Show the save states of this game.";
 
     // Clear unused vector or perform any other necessary cleanup
     mElements.Clear();
@@ -180,7 +180,7 @@ void ISavestateSelectorComponent::LoadFolders() {
 		}
 }
 void ISavestateSelectorComponent::LoadSlots() {
-    const char* description_text = (mAccessType == AT_SAVING) ? "Select the slot in which to save." : "Select the slot from which to load.";
+    const char* description_text = (mAccessType == AT_SAVING) ? "Save to this slot." : "Load from this slot.";
     char date_string[30];
     
     // Clear unused vector
@@ -347,7 +347,7 @@ void	ISavestateSelectorComponent::Render()
 	{
 		if( mElements.GetNumElements() == 0 )
 		{
-			mpContext->DrawText( UITheme::kMarginX, UITheme::kContentTop + UITheme::kRowH, isGameRunning || isDeletionAllowed ? "No savestates for this game" : "No savestates yet", UITheme::TextSelected() );
+			mpContext->DrawText( UITheme::kMarginX, UITheme::kContentTop + UITheme::kRowH, isGameRunning || isDeletionAllowed ? "No save states for this game" : "No save states yet", UITheme::TextSelected() );
 			mpContext->DrawTextArea( UITheme::kMarginX, UITheme::kContentTop + UITheme::kRowH + 6 * multipler, SCREEN_WIDTH - 2 * UITheme::kMarginX, UITheme::kRowH, "To make one, press SELECT during a game and choose Save State.", UITheme::TextDim(), VA_TOP );
 		}
 		return;

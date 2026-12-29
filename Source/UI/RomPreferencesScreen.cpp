@@ -100,20 +100,20 @@ namespace
 		{
 			switch ( *mSetting )
 			{
-				case APM_DISABLED:			return "Disabled";
+				case APM_DISABLED:			return "Off";
 #if defined(DAEDALUS_PSP) && defined(DAEDALUS_PSP_USE_ME)
 				case APM_ENABLED_ASYNC:
 					switch( gMediaEngineState )
 					{
-						case MES_RUNNING:		return "Asynchronous (Media Engine on)";
-						case MES_FAILED:		return "Asynchronous (Media Engine failed)";
+						case MES_RUNNING:		return "On (Media Engine running)";
+						case MES_FAILED:		return "On (Media Engine failed)";
 						case MES_NOT_STARTED:	break;
 					}
-					return "Asynchronous";
+					return "On";
 #else
-				case APM_ENABLED_ASYNC:		return "Asynchronous";
+				case APM_ENABLED_ASYNC:		return "On";
 #endif
-				case APM_ENABLED_SYNC:		return "Synchronous";
+				case APM_ENABLED_SYNC:		return "On (main CPU)";
 			}
 			return "Unknown";
 		}
@@ -125,11 +125,11 @@ namespace
 				return CUISetting::GetDescription();
 			switch( gMediaEngineState )
 			{
-				case MES_RUNNING:		return "The Media Engine is running and does the sound work.";
-				case MES_FAILED:		return std::string( "The Media Engine is not running (" ) + gMediaEngineError + "). The main CPU does the sound work, as in Synchronous. Restart PSP64 to try again.";
+				case MES_RUNNING:		return "Sound is on. The PSP's second processor, the Media Engine, does the work.";
+				case MES_FAILED:		return std::string( "The Media Engine is not running (" ) + gMediaEngineError + "), so the main CPU does the sound work. Restart PSP64 to try again.";
 				case MES_NOT_STARTED:	break;
 			}
-			return "Sound work on the Media Engine (faster). It starts with the game's first sound: look here again from the pause menu to see if it runs.";
+			return "Fastest way to have sound: the PSP's second processor, the Media Engine, does the work.";
 		}
 #endif
 
@@ -192,7 +192,7 @@ namespace
 		{
 			switch ( *mSetting )
 			{
-				case 0:		return "No";
+				case 0:		return "Off";
 				case 1:		return "Full speed";
 				case 2:		return "Half speed";
 			}
@@ -223,8 +223,7 @@ class IRomPreferencesScreen : public CRomPreferencesScreen, public CUIScreen
 		virtual bool				IsFinished() const									{ return mIsFinished; }
 
 	private:
-				void				OnConfirm();
-				void				OnCancel();
+				void				OnBack();
 				void				ResetDefaults();
 
 	private:
@@ -233,6 +232,7 @@ class IRomPreferencesScreen : public CRomPreferencesScreen, public CUIScreen
 		SRomPreferences				mRomPreferences;
 
 		bool						mIsFinished;
+	bool						mChanged = false;
 
 		CUIElementBag				mElements;
 };
@@ -261,20 +261,15 @@ IRomPreferencesScreen::IRomPreferencesScreen( CUIContext * p_context, const RomI
  		mRomName = settings.GameName;
 	}
 
-	mElements.Add(std::make_unique<CTextureHashFrequency>( &mRomPreferences.CheckTextureHashFrequency, "Texture Update Check",	"Whether to check for texture updates between frames. Disable this to improve framerate at the expense of graphics quality in some ROMs." ) );
-	mElements.Add(std::make_unique<CAdjustFrameskipSetting>( &mRomPreferences.Frameskip, "Frameskip", "This determines how many frames are skipped before rendering a new frame. Increasing this value should give a small speedup, at the expense of more jerky graphics." ) );
-	mElements.Add(std::make_unique<CZoomSetting>( &mRomPreferences.ZoomX, "Zoom", "Increase screen size, the value will override the default screen size, 100% is default." ) );
-	mElements.Add(std::make_unique<CFSkipSetting>( &mRomPreferences.SpeedSyncEnabled, "Limit Framerate", "Limit the refresh rate to 50/25Hz (PAL) or 60/30Hz (NTSC)." ) );
-	mElements.Add(std::make_unique<CBoolSetting>( &mRomPreferences.DynarecEnabled, "Dynamic Recompilation", "Dynamic recompilation gives a considerable speed-up for the ROM emulation.", "Enabled", "Disabled" ) );
-	mElements.Add(std::make_unique<CBoolSetting>( &mRomPreferences.PatchesEnabled, "High Level Emulation", "Whether to use replicated OS function calls (faster) instead of emulating the real ones (slower) (WARNING, can cause instability and/or crash on certain ROMs).", "Enabled", "Disabled" ) );
-	mElements.Add(std::make_unique<CAudioSetting>( &mRomPreferences.AudioEnabled, "Audio", "Synchronous: the main CPU does the sound work. Asynchronous: the Media Engine does it (faster). Disabled is fastest." ) );
-	mElements.Add(std::make_unique<CAdjustControllerSetting>( &mRomPreferences.ControllerIndex, "Controller" ) );
-
-//	mElements.Add( new CUISpacer( 16 ) );
-
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IRomPreferencesScreen::OnConfirm, this ), "Save & Return", "Confirm changes to settings and return." ) );
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IRomPreferencesScreen::OnCancel, this ), "Cancel", "Cancel changes to settings and return." ) );
-
+	mElements.Add(std::make_unique<CAudioSetting>( &mRomPreferences.AudioEnabled, "Sound", "Off is fastest. On uses the PSP's second processor. On (main CPU) is slower: try it if sound is wrong." ) );
+	mElements.Add(std::make_unique<CAdjustControllerSetting>( &mRomPreferences.ControllerIndex, "Controls" ) );
+	mElements.Add(std::make_unique<CAdjustFrameskipSetting>( &mRomPreferences.Frameskip, "Frame Skip", "Draws fewer frames. Can help heavy games, but movement gets less smooth." ) );
+	mElements.Add(std::make_unique<CFSkipSetting>( &mRomPreferences.SpeedSyncEnabled, "Speed Limit", "Keeps games from running faster than on an N64." ) );
+	mElements.Add(std::make_unique<CZoomSetting>( &mRomPreferences.ZoomX, "Zoom", "Makes the picture larger, for games with black borders." ) );
+	mElements.Add(std::make_unique<CBoolSetting>( &mRomPreferences.FogEnabled, "Distance Fog", "Draws fog where games use it. Slower. Some games always have it on.", "On", "Off" ) );
+	mElements.Add(std::make_unique<CTextureHashFrequency>( &mRomPreferences.CheckTextureHashFrequency, "Texture Check", "Looks for textures that changed. Slower. Try it if pictures in a game are wrong or old." ) );
+	mElements.Add(std::make_unique<CUISpacer>( 6 ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IRomPreferencesScreen::ResetDefaults, this ), "Restore Defaults", "Puts all settings of this game back, the advanced ones too. The defaults are the fastest." ) );
 }
 
 
@@ -291,7 +286,7 @@ void	IRomPreferencesScreen::Update( float elapsed_time[[maybe_unused]], const gl
 
 		if( pressed & PSP_CTRL_CIRCLE )
 		{
-			OnCancel();
+			OnBack();
 			return;
 		}
 		if( pressed & PSP_CTRL_UP )
@@ -309,14 +304,17 @@ void	IRomPreferencesScreen::Update( float elapsed_time[[maybe_unused]], const gl
 			if( pressed & PSP_CTRL_LEFT )
 			{
 				element->OnPrevious();
+				mChanged = true;
 			}
 			if( pressed & PSP_CTRL_RIGHT )
 			{
 				element->OnNext();
+				mChanged = true;
 			}
 			if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
 			{
 				element->OnSelected();
+				mChanged = true;
 			}
 		}
 	}
@@ -325,7 +323,7 @@ void	IRomPreferencesScreen::Update( float elapsed_time[[maybe_unused]], const gl
 void	IRomPreferencesScreen::Render()
 {
 	std::vector<UITheme::Hint> hints = UITheme::ElementHints( mElements.GetSelectedElement() );
-	hints.push_back( { UITheme::G_CIRCLE, "Cancel" } );
+	hints.push_back( { UITheme::G_CIRCLE, "Back" } );
 
 	UITheme::DrawBackground( mpContext );
 	mpContext->SetFontStyle( CUIContext::FS_REGULAR );
@@ -337,7 +335,7 @@ void	IRomPreferencesScreen::Render()
 		UITheme::DrawInfo( mpContext, element->GetDescription() );
 	}
 
-	UITheme::DrawTitleHeader( mpContext, "Rom Preferences", mRomName.c_str() );
+	UITheme::DrawTitleHeader( mpContext, "Game Settings", mRomName.c_str() );
 	UITheme::DrawFooter( mpContext, hints );
 }
 
@@ -348,19 +346,23 @@ void	IRomPreferencesScreen::Run()
 }
 
 
-void	IRomPreferencesScreen::OnConfirm()
+// Changes are kept when leaving the page. The card is only written when something changed.
+void	IRomPreferencesScreen::OnBack()
 {
-	CPreferences::Get()->SetRomPreferences( mRomID, mRomPreferences );
-
-	CPreferences::Get()->Commit();
-
-	mRomPreferences.Apply();
-
+	if( mChanged )
+	{
+		CPreferences::Get()->SetRomPreferences( mRomID, mRomPreferences );
+		CPreferences::Get()->Commit();
+		mRomPreferences.Apply();
+	}
 	mIsFinished = true;
 }
 
 
-void	IRomPreferencesScreen::OnCancel()
+void	IRomPreferencesScreen::ResetDefaults()
 {
-	mIsFinished = true;
+	const bool cheats = mRomPreferences.CheatsEnabled;	// Has its own page
+	mRomPreferences.Reset();
+	mRomPreferences.CheatsEnabled = cheats;
+	mChanged = true;
 }

@@ -108,17 +108,17 @@ const std::string DAEDALUS_VERSION_TEXT = std::string("PSP64 1.0.0");
 const std::string DAEDALUS_BUILD_TEXT = std::string("Build ") + PSP64_GIT_HASH + ", ";
 
 const char * const		URL_TEXT_1 = "https://github.com/jorgechavezxyz/daedalus";
-const char * const		URL_TEXT_2 = "https://discord.gg/uxQ3JsEs9w";
 
 const char * const		INFO_TEXT[] =
 {
-  "PSP64 by jorgechavezxyz",
-  "Based on DaedalusX64",
-  "DaedalusX64 Team, StrmnNrmn",
-  "Fixes from mupen64plus",
+  "Copyright (C) 2026 jorgechavezxyz",
+  "",
+  "Based on DaedalusX64, with fixes from mupen64plus",
   "Copyright (C) 2008-2024 DaedalusX64 Team",
   "Copyright (C) 2001-2009 StrmnNrmn",
   "Audio HLE code by Azimer",
+  "",
+  "Free software under the GPL, version 2 or later",
 };
 
 

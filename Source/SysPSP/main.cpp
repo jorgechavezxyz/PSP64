@@ -154,7 +154,7 @@ static int CallbackThread( SceSize, void * )
 
 static void SetupExitCallback()
 {
-	int thid = sceKernelCreateThread( "daedalus_exit_cb", CallbackThread, 0x11, 0xFA0, PSP_THREAD_ATTR_USER, nullptr );
+	int thid = sceKernelCreateThread( "psp64_exit_cb", CallbackThread, 0x11, 0xFA0, PSP_THREAD_ATTR_USER, nullptr );
 	if( thid >= 0 )
 		sceKernelStartThread( thid, 0, nullptr );
 }
@@ -185,7 +185,7 @@ static int WatchdogThread( SceSize, void * )
 static void StartWatchdog()
 {
 	remove( "watchdog.log" );
-	int thid = sceKernelCreateThread( "daedalus_watchdog", WatchdogThread, 0x10, 0x2000, PSP_THREAD_ATTR_USER, nullptr );
+	int thid = sceKernelCreateThread( "psp64_watchdog", WatchdogThread, 0x10, 0x2000, PSP_THREAD_ATTR_USER, nullptr );
 	if( thid >= 0 ) sceKernelStartThread( thid, 0, nullptr );
 }
 #endif
@@ -614,8 +614,6 @@ int main(int argc, char* argv[])
 			return 0;
 		}
 #endif
-		SLOG("Translate_Init");
-		Translate_Init();
 		bool show_splash = true;
 		for(;;)
 		{

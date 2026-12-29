@@ -630,7 +630,7 @@ bool ROM_LoadFile(const RomID & rom_id, const RomSettings & settings, const SRom
 	// But we do this when ROM is loaded too, to allow any forced enabled cheats to work.
 	if (gCheatsEnabled)
 	{
-		CheatCodes_Read( g_ROM.settings.GameName.c_str(), "Daedalus.cht", g_ROM.rh.CountryID );
+		CheatCodes_Read( g_ROM.settings.GameName.c_str(), CheatCodes_FileName(), g_ROM.rh.CountryID );
 	}
 
 	DBGConsole_Msg(0, "[G%s]", g_ROM.settings.GameName.c_str());

@@ -22,7 +22,7 @@ If applicable, add screenshots to help explain your problem.
 Device:
  - Device: [e.g. PSP Model or VITA]
  - FW:[e.g. Current System Firmware]
- - Daedalus Version [e.g. 1.1.6]
+ - PSP64 version [e.g. 1.0.0]
 
 Additional context
 Add any other context about the problem here.

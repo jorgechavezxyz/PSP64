@@ -62,7 +62,7 @@ namespace
 	const char * const	gMenuOptionNames[ NUM_MENU_OPTIONS ] =
 	{
 		"Games",
-		"Savestates",
+		"Save States",
 		"Settings",
 		"About",
 	};
@@ -251,7 +251,7 @@ void	IMainMenuScreen::OnSavestateSelected( const char * savestate_filename )
 
 		if( rom_filename.empty() )
 		{
-			gShowDialog->Render( mpContext, "The game for this savestate was not found", true );
+			gShowDialog->Render( mpContext, "The game for this save state was not found", true );
 			return;
 		}
 		if( !System_Open( rom_filename ) )
@@ -262,7 +262,7 @@ void	IMainMenuScreen::OnSavestateSelected( const char * savestate_filename )
 		if( !SaveState_LoadFromFile( savestate_filename ) )
 		{
 			System_Close();
-			gShowDialog->Render( mpContext, "This savestate could not be loaded", true );
+			gShowDialog->Render( mpContext, "This save state could not be loaded", true );
 			return;
 		}
 

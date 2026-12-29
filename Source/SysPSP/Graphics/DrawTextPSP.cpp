@@ -28,6 +28,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Graphics/NativeTexture.h"
 #include "intraFont.h"
 
+#include <string>
+
 #include "Base/Macros.h"
 #include "Interface/Preferences.h"
 #include "Utility/Translate.h"
@@ -76,7 +78,9 @@ void CDrawText::Destroy()
 
 u32 CDrawText::Render(EFont font, s32 x, s32 y, float scale, const std::string p_str, u32 length, c32 colour)
 {
-	return Render(font, x, y, scale, p_str.c_str(), length, colour, c32(0, 0, 0, 160));
+	// No shadow: it can't be seen on the dark menus, and intraFont sometimes draws the shadow of a
+	// letter hundreds of pixels wide, over the whole page
+	return Render(font, x, y, scale, p_str.c_str(), length, colour, c32(0, 0, 0, 0));
 }
 
 
@@ -137,7 +141,7 @@ s32 CDrawText::RenderColumn(EFont font_type, s32 x, s32 y, u32 width, s32 line_h
 		{
 			if (p == end || *p == ' ' || *p == '\n')
 			{
-				if (line_end != text && intraFontMeasureTextEx(font, text, p - text) > f32(width))
+				if (line_end != text && intraFontMeasureText(font, std::string(text, p).c_str()) > f32(width))
 				{
 					next = line_end + 1;
 					break;
@@ -149,7 +153,7 @@ s32 CDrawText::RenderColumn(EFont font_type, s32 x, s32 y, u32 width, s32 line_h
 			}
 		}
 		if (line_end > text)
-			intraFontPrintEx(font, x, y + lines * line_h, text, line_end - text);
+			intraFontPrint(font, x, y + lines * line_h, std::string(text, line_end).c_str());	// The Ex functions count letters, not bytes
 		++lines;
 		text = next;
 	}

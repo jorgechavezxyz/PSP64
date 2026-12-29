@@ -70,13 +70,15 @@ void DrawBackground( CUIContext * ctx )
 }
 
 
-static void DrawStatus( CUIContext * ctx )
+static void DrawStatus( CUIContext * ctx, s32 min_x )
 {
 	char status[ 48 ];
 	GetStatusText( status, sizeof( status ) );
 	const s32 baseline = kHeaderH / 2 + 5 * multipler;
 	ctx->SetFontStyle( CUIContext::FS_REGULAR );
-	ctx->DrawTextScale( SCREEN_WIDTH - kMarginX - s32( ctx->GetTextWidth( status ) * kSmallScale ), baseline, kSmallScale, status, TextDim() );
+	const s32 x = SCREEN_WIDTH - kMarginX - s32( ctx->GetTextWidth( status ) * kSmallScale );
+	if( x >= min_x )
+		ctx->DrawTextScale( x, baseline, kSmallScale, status, TextDim() );
 }
 
 
@@ -106,7 +108,7 @@ void DrawTabHeader( CUIContext * ctx, const char * const * tabs, u32 num_tabs, s
 		x += w + gap;
 	}
 
-	DrawStatus( ctx );
+	DrawStatus( ctx, x - gap / 2 );	// Not over the tabs, in languages with long names
 }
 
 

@@ -10,15 +10,19 @@ Original project: https://github.com/DaedalusX64/daedalus
 
 INSTALLATION
 
-Copy PSP/GAME/PSP64 from the package to your Memory Stick or PSP Go storage. Put your own N64 ROMs (.z64, .n64 or .v64) in PSP/GAME/PSP64/Roms. No ROM images are included.
+Copy the PSP64 folder to PSP/GAME on your Memory Stick or PSP Go storage. Put your own N64 ROMs (.z64, .n64 or .v64) in PSP/GAME/PSP64/Roms. No ROM images are included.
 
 UPGRADING FROM DAEDALUSX64
 
-Copy Roms/, SaveGames/, SaveStates/, ControllerConfigs/ and Preferences from the old PSP/GAME/DaedalusX64 folder into PSP/GAME/PSP64. Back up save data before upgrading. PSP64 does not yet offer automatic migration.
+Copy Roms, SaveGames, SaveStates and ControllerConfigs from the old PSP/GAME/DaedalusX64 folder into PSP/GAME/PSP64. Back up save data first. Start with fresh settings: the defaults are the fastest ones.
+
+SOUND
+
+Sound is off at first because games run faster without it. Switch it on in Game Settings.
 
 CONTROLS
 
-The main and pause menus show the current button hints. In-game, press SELECT to open the pause menu.
+The main and pause menus show the current button hints. While playing, press SELECT to open the pause menu.
 
 LICENSE
 
@@ -72,11 +76,11 @@ z2442
 Copying
 *******
 
-Daedalus is released under the GNU General Public License, and the sourcecode is
+Daedalus, which PSP64 is based on, is released under the GNU General Public License, and the sourcecode is
 available at https://github.com/hulkholden/daedalus.
 
 Disclaimer
 **********
 
-The Daedalus distribution comes with absolutely no warranty of any kind.
+PSP64 and Daedalus come with absolutely no warranty of any kind.
 

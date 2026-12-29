@@ -112,14 +112,14 @@ IPauseOptionsComponent::IPauseOptionsComponent( CUIContext * p_context,  std::fu
 ,	mOnReset( on_reset )
 {
 	// Most used first: Resume is at the top and preselected.
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::OnResume, this ), "Resume", "Resume emulation." ) );
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::SaveState, this ), "Save State", "Save the current state." ) );
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::LoadState, this ), "Load / Delete State", "Restore or delete a previously saved state." ) );
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::TakeScreenshot,this ), "Take Screenshot", "Take a screenshot on resume." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::OnResume, this ), "Resume", "Go back to the game." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::SaveState, this ), "Save State", "Save this moment of the game." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::LoadState, this ), "Load State", "Go back to a saved moment, or delete one." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::TakeScreenshot,this ), "Take Screenshot", "Saves a picture of the game and goes back to it." ) );
 	mElements.Add(std::make_unique<CUISpacer>( 6 ) );
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::EditPreferences, this), "Edit Preferences", "Edit various preferences for this rom."));
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::AdvancedOptions, this ), "Advanced Options", "Edit advanced options for this rom." ) );
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::CheatOptions, this ), "Cheats", "Enable and select cheats for this rom." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::EditPreferences, this), "Game Settings", "Sound, controls and speed of this game."));
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::AdvancedOptions, this ), "Advanced Settings", "Only needed if this game has problems." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::CheatOptions, this ), "Cheats", "Turn cheats on and choose them." ) );
 
 #if defined (DAEDALUS_DEBUG_DISPLAYLIST) && defined (DAEDALUS_PSP)
 		mElements.Add( std::make_unique<CUICommandImpl>( std::bind(&IPauseOptionsComponent::DebugDisplayList, this ), "Debug Display List", "Debug display list on resume." ) );
@@ -128,9 +128,9 @@ IPauseOptionsComponent::IPauseOptionsComponent( CUIContext * p_context,  std::fu
 	mElements.Add(std::make_unique<CUISpacer>( 6 ) );
 
 #ifdef DAEDALUS_DIALOGS
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::ExitConfirmation, this ), "Return to Main Menu", "Stop this game and return to the main menu." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::ExitConfirmation, this ), "Quit Game", "Stop this game and go back to the main menu." ) );
 #else
-	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::OnReset, this ), "Return to Main Menu", "Stop this game and return to the main menu." ) );
+	mElements.Add(std::make_unique<CUICommandImpl>(std::bind(&IPauseOptionsComponent::OnReset, this ), "Quit Game", "Stop this game and go back to the main menu." ) );
 #endif
 
 	mElements.SetSelected( 0 );
@@ -190,7 +190,7 @@ void	IPauseOptionsComponent::Render()
 
 void IPauseOptionsComponent::ExitConfirmation()
 {
-	if(gShowDialog->Render( mpContext,"Return to main menu?", false) )
+	if(gShowDialog->Render( mpContext,"Quit this game?", false) )
 	{
 		(mOnReset)();
 	}

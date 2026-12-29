@@ -890,7 +890,7 @@ CControllerConfig *	IInputManager::BuildDefaultConfig()
 	CControllerConfig *	p_config( new CControllerConfig );
 
 	p_config->SetName( "Default" );
-	p_config->SetDescription( "The default Daedalus controller configuration. The Circle button toggles the PSP DPad between the N64 DPad and CButtons." );
+	p_config->SetDescription( "The D-pad works as the C buttons. Hold Circle to use it as the N64 D-pad." );
 	p_config->SetJoySwap( "A" );
 
 	CButtonMappingExpressionEvaluator	eval;

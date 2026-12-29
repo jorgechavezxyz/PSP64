@@ -63,6 +63,7 @@ extern u32			codegroupcount;
 extern CODEGROUP	*codegrouplist;
 
 void				CheatCodes_Activate( CHEAT_MODE mode );
+const char *		CheatCodes_FileName();
 bool				CheatCodes_Read(const char *rom_name, const char *file, u8 countryID);
 void				CheatCodes_Disable( u32 index );
 

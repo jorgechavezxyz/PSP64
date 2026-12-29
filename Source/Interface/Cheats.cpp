@@ -262,6 +262,14 @@ void CheatCodes_Delete(u32 index)
 //*****************************************************************************
 //
 //*****************************************************************************
+// PSP64.cht, or the Daedalus.cht of somebody who only copied that file over
+const char * CheatCodes_FileName()
+{
+	std::error_code ec;
+	const bool old_only = !std::filesystem::exists( "PSP64.cht", ec ) && std::filesystem::exists( "Daedalus.cht", ec );
+	return old_only ? "Daedalus.cht" : "PSP64.cht";
+}
+
 bool CheatCodes_Read(const char *rom_name, const char *file, u8 countryID)
 {
 	char			current_rom_name[64];

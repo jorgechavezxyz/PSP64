@@ -83,7 +83,7 @@ test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) ran on a real PSP
     message. Leaving with HOME can lose the last ~64 VIs of save data.
   - The PSP can't go to sleep while PSP64 runs. ZIP files are listed but can't be opened.
   - SRAM is limited to 32KB (Dezaemon 3D needs more).
-  - The AI-register cheat code (type 04) was removed; three entries in Daedalus.cht use it.
+  - The AI-register cheat code (type 04) was removed; three entries in PSP64.cht use it.
 
 - Found 2026-12-24 while comparing 50 games; all of them also happen in test7:
   - Mario Golf: course, display and pause background fixed in test11; course depth and the box showing how the ball lies in
@@ -114,8 +114,7 @@ test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) ran on a real PSP
     NBA Jam 99: stripes in an early screen.
   - Michael Owen's WLS 2000 was only seen up to the menu before a match, World Driver Championship up to the car choice.
   - Gauntlet Legends (8.9 ms of CPU time per VI) and Battle for Naboo (5.4 ms) are still slow.
-  - The recompiler computes most doubles with single precision. If a game misbehaves, try Advanced Options, "Dynarec Doubles
-    Optimisation" off.
+  - The recompiler computes most doubles with single precision. If a game misbehaves, try Advanced Settings, "Fast Math" off.
   - Compiled code that the CPU overwrites is noticed only at osWritebackDCacheAll and only from a sample. A small change
     (under 64 fragments) can be found a few calls late.
 

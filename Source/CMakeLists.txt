@@ -334,7 +334,7 @@ add_definitions(-D_USE_MATH_DEFINES)
 
 	if(CTR)
 	set(APP_TITLE "PSP64")
-	set(APP_DESCRIPTION "PSP64, based on DaedalusX64")
+	set(APP_DESCRIPTION "PSP64")
 	set(APP_AUTHOR "jorgechavezxyz")
 
     set(APP_SMDH "${PROJECT_SOURCE_DIR}/Source/SysCTR/Resources/daedalus.smdh")

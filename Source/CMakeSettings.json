@@ -1,7 +1,7 @@
 ﻿{
   "configurations": [
     {
-      "name": "Daedalus",
+      "name": "PSP64",
       "generator": "Visual Studio 16 2019",
       "configurationType": "Release",
       "inheritEnvironments": [ "msvc_x86" ],
@@ -13,7 +13,7 @@
       "variables": []
     },
     {
-      "name": "Daedalus-Debug",
+      "name": "PSP64-Debug",
       "generator": "Visual Studio 16 2019",
       "configurationType": "Debug",
       "buildRoot": "${projectDir}\\out\\build\\${name}",

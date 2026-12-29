@@ -5,14 +5,14 @@ Copyright (C) 2026 jorgechavezxyz
 
 PSP64 by jorgechavezxyz — based on DaedalusX64 (DaedalusX64 Team, StrmnNrmn), with fixes from mupen64plus; audio HLE by Azimer.
 
-Project: https://github.com/jorgechavezxyz/daedalus
+Project: https://github.com/jorgechavezxyz/PSP64
 Original project: https://github.com/DaedalusX64/daedalus
 
 INSTALLATION
 
 Copy the PSP64 folder to PSP/GAME on your Memory Stick or PSP Go storage. Put your own N64 ROMs (.z64, .n64 or .v64) in PSP/GAME/PSP64/Roms. No ROM images are included.
 
-UPGRADING FROM DAEDALUSX64
+MOVING FROM DAEDALUSX64
 
 Copy Roms, SaveGames, SaveStates and ControllerConfigs from the old PSP/GAME/DaedalusX64 folder into PSP/GAME/PSP64. Back up save data first. Start with fresh settings: the defaults are the fastest ones.
 

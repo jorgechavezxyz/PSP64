@@ -16,7 +16,8 @@ Against DaedalusX64 1.1.8: sound almost never breaks off (0.0-0.4% of the blocks
 - Default change: "Load Games" is "Completely". The whole game goes into memory if it fits, so the card is not read during play. Starting
   a game takes longer. A saved choice stays as it was. All other defaults already were the fastest ones.
 - Everything is called PSP64 now: menus, log, build scripts (`build_psp64.sh`) and the cheat file, `PSP64.cht`. A `Daedalus.cht` still
-  works if there is no `PSP64.cht`. The credits and licenses of DaedalusX64 stay.
+  works if there is no `PSP64.cht`. The credits and licenses of DaedalusX64 stay. The project
+  itself moved to github.com/jorgechavezxyz/PSP64 the same day; the old address still leads there.
 - The language chosen in the settings is loaded at the next start; it was forgotten before. It changes at once in the menu.
   Translations follow the new texts; Spanish was redone.
 - Menu text sometimes had a wide black smear, wrapped lines with accents repeated letters, and long tab names ran into the clock. Fixed.

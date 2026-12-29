@@ -107,7 +107,7 @@ const char * const		LOADING_TITLE_TEXT = "Load State";
 const std::string DAEDALUS_VERSION_TEXT = std::string("PSP64 1.0.0");
 const std::string DAEDALUS_BUILD_TEXT = std::string("Build ") + PSP64_GIT_HASH + ", ";
 
-const char * const		URL_TEXT_1 = "https://github.com/jorgechavezxyz/daedalus";
+const char * const		URL_TEXT_1 = "https://github.com/jorgechavezxyz/PSP64";
 
 const char * const		INFO_TEXT[] =
 {

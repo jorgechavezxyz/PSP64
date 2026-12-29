@@ -1,4 +1,4 @@
-# PSP64 1.0.0 for PSP — based on DaedalusX64 with mupen64plus fixes
+# PSP64: how it began, and the fixes from mupen64plus
 
 Copyright (C) 2026 jorgechavezxyz
 
@@ -7,7 +7,7 @@ ARK custom firmware, plus PPSSPP for interpreter/regression tests.
 
 Install: copy `PSP/GAME/PSP64` from the package to the PSP and put ROMs in its `Roms` folder. PSP64 is by jorgechavezxyz, based on DaedalusX64 (DaedalusX64 Team, StrmnNrmn), with fixes from mupen64plus; audio HLE by Azimer.
 
-## What changed vs current Daedalus
+## What changed since DaedalusX64
 
 **Runs properly on a 64MB PSP with today's toolchain**
 - PARAM.SFO `MEMSIZE=1` (the current pspdev default caps homebrew at 32MB; Daedalus exited at startup).

@@ -5,13 +5,13 @@
 # PSP64
 
 **Nintendo 64 games on the PSP.**<br>
-Based on DaedalusX64, with a reworked recompiler, cleaner sound, more working games and simple menus.
+Clean sound, a fast recompiler, many working games and simple menus.
 
-[![Latest release](https://img.shields.io/github/v/release/jorgechavezxyz/daedalus?label=release&color=257de0)](https://github.com/jorgechavezxyz/daedalus/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/jorgechavezxyz/PSP64?label=release&color=257de0)](https://github.com/jorgechavezxyz/PSP64/releases/latest)
 [![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-008a17)](Data/copying.txt)
 ![Platform: PSP](https://img.shields.io/badge/platform-PSP-666666)
 
-**[Download](https://github.com/jorgechavezxyz/daedalus/releases/latest)** ·
+**[Download](https://github.com/jorgechavezxyz/PSP64/releases/latest)** ·
 [Install](#install) · [Speed](#measured-on-a-real-psp) · [Controls](#controls) · [What changed](CHANGELOG.md) · [Known issues](KNOWN_ISSUES.md)
 
 <img src="docs/images/mario64.png" alt="Super Mario 64" width="32%"> <img src="docs/images/mariokart.png" alt="Mario Kart 64" width="32%"> <img src="docs/images/majora.png" alt="Majora's Mask" width="32%">
@@ -22,7 +22,7 @@ Based on DaedalusX64, with a reworked recompiler, cleaner sound, more working ga
 
 ## Measured on a real PSP
 
-PSP64 1.0.0 against DaedalusX64 1.1.8, the last official release (2019): the same PSP, the same games, **sound on**, buttons pressed by a
+PSP64 1.0.0 against DaedalusX64 1.1.8 (2019), the emulator it grew out of: the same PSP, the same games, **sound on**, buttons pressed by a
 [script](Tools/compare/README.md). Both programs exactly as released.
 
 <picture>
@@ -35,9 +35,9 @@ PSP64 1.0.0 against DaedalusX64 1.1.8, the last official release (2019): the sam
   <img src="docs/images/speed-light.svg" alt="Average speed with sound. PSP64: 99.7, 93.3 and 94.7 percent. DaedalusX64 1.1.8: 99.9, 89.8 and 93.0 percent.">
 </picture>
 
-- **Sound is where PSP64 is clearly better.** In DaedalusX64, 13 to 37 of every 100 blocks of sound break off. In PSP64 almost none do.
+- **Sound is where PSP64 is clearly better.** Almost no block of sound breaks off. In the old emulator 13 to 37 of every 100 do.
 - **Speed with sound is close.** Super Mario 64 runs at full speed in both. PSP64 is a little faster on average in the two heavier games.
-- **DaedalusX64 wins some numbers too:** it spends more seconds at full speed, and PSP64's slowest second in Mario Kart 64 is slower.
+- **The old emulator wins some numbers too:** it spends more seconds at full speed, and PSP64's slowest second in Mario Kart 64 is slower.
 
 <details>
 <summary><b>All numbers</b></summary>
@@ -77,7 +77,7 @@ Sound off lifts the 100% limit and shows how much room there is. PSP64 only, cod
 | :---: | :---: | :---: |
 | **166%** | **101%** | **118%** |
 
-## What is different from DaedalusX64
+## Why PSP64
 
 - **More games run.** 291 games were run with automatic button presses in PPSSPP, and the ones that stopped were fixed (Killer Instinct
   Gold still freezes now and then). That is not the same as playing them: about 30 have picture faults, and most were only seen for a
@@ -104,7 +104,7 @@ Sound off lifts the 100% limit and shows how much room there is. PSP64 only, cod
 2. Put your own games (`.z64`, `.n64` or `.v64`) in `PSP/GAME/PSP64/Roms`. Unpack ZIP files first.
 3. With ARK, switch on high memory for homebrew. It gives PSP64 all the memory of a PSP-2000, 3000 or Go.
 
-Coming from DaedalusX64? Copy `Roms`, `SaveGames`, `SaveStates` and `ControllerConfigs` from your old folder into the PSP64 folder.
+Already have N64 saves on your PSP from DaedalusX64? Copy `Roms`, `SaveGames`, `SaveStates` and `ControllerConfigs` from your old folder into the PSP64 folder.
 Keep a backup of your saves. Better start with fresh settings: the new defaults are the fastest ones.
 
 ## Controls
@@ -144,14 +144,14 @@ export PATH=$PSPDEV/bin:$PATH
 sh Tools/package_psp64.sh          # makes packages/PSP64-v1.0.0.zip
 ```
 
-- [Tools/autotest](Tools/autotest/README.md): the speed test on a PSP. [Tools/compare](Tools/compare/README.md): against DaedalusX64.
+- [Tools/autotest](Tools/autotest/README.md): the speed test on a PSP. [Tools/compare](Tools/compare/README.md): the comparison above.
 - [CONTRIBUTING.md](CONTRIBUTING.md): checks in PPSSPP. Its results are never PSP results.
 
 ## Credits and license
 
 PSP64 is Copyright (C) 2026 jorgechavezxyz, and stands on the work of others:
 
-- [DaedalusX64](https://github.com/DaedalusX64/daedalus) by StrmnNrmn and the DaedalusX64 Team. Sound emulation by Azimer.
+- PSP64 is based on [DaedalusX64](https://github.com/DaedalusX64/daedalus) by StrmnNrmn and the DaedalusX64 Team. Sound emulation by Azimer.
 - StrmnNrmn, DaedalusX64 Team, 71M, Azimer, Exophase, hlide, laxer3A, Lemmy, Lkb, Raphael, Schibo, Zilmar, Kreationz, Howard0Su, Salvy,
   Corn, Chilly Willy, Maxi_Jack, Wally, z2442, MasterFeizz, Xerpi, Rinnegatamante, TheOfficialFloW, TheMrIron2, mrneo240, re4thewin,
   motolegacy and fjtrujy.

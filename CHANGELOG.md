@@ -6,7 +6,9 @@ This file records PSP64 work. PSP64 remains a GPL-2.0-or-later derivative; see [
 
 ## PSP64 1.0.0 (2026-12-29)
 
-The first normal release. Checked in PPSSPP only; the last code that ran on a real PSP is RC4's (test17).
+The first normal release. After the release it ran three games to the end on a real PSP, with sound (results/psp/compare-002).
+Against DaedalusX64 1.1.8: sound almost never breaks off (0.0-0.4% of the blocks, 12.8-37.2% there), average speed 99.7%, 93.3% and
+94.7% in Super Mario 64, Mario Kart 64 and Majora's Mask (99.9%, 89.8% and 93.0% there).
 
 - Menus: plain names and a one-line explanation for each setting. "Game Settings" holds what players change (sound, controls, frame skip,
   zoom), "Advanced Settings" the rest. Circle goes back and keeps the changes; there is no Save or Cancel any more, and the card is only
@@ -18,7 +20,8 @@ The first normal release. Checked in PPSSPP only; the last code that ran on a re
 - The language chosen in the settings is loaded at the next start; it was forgotten before. It changes at once in the menu.
   Translations follow the new texts; Spanish was redone.
 - Menu text sometimes had a wide black smear, wrapped lines with accents repeated letters, and long tab names ran into the clock. Fixed.
-- Tools/compare: an automatic test, with sound, of DaedalusX64 1.1.8 against PSP64 on the same PSP. Not run on a PSP yet.
+- Tools/compare: an automatic test, with sound, of DaedalusX64 1.1.8 against PSP64 on the same PSP. Its first version
+  pressed no buttons on a real PSP; fixed the same day.
 
 ## PSP64 1.0.0 RC5 (pre-release, 2026-12-29)
 

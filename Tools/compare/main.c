@@ -8,7 +8,7 @@
 // each one as it was released, answers its button reads from a script, and watches it from outside:
 // - the emulator's own count of N64 video frames (VIs), read from its memory, against the PSP's clock
 // - the pictures it shows (sceDisplaySetFrameBuf) and the sound it sends to the speaker
-// Each game starts in a fresh PSP: afterwards this program starts itself again for the next one.
+// Each game starts in a fresh PSP: afterwards this program leaves to the XMB, and the next start plays the next one.
 
 #include <math.h>
 #include <pspaudio.h>
@@ -24,7 +24,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <systemctrl.h>
 
 PSP_MODULE_INFO( "PSP64 Compare", 0, 1, 0 );
 PSP_MAIN_THREAD_ATTR( PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU );
@@ -54,10 +53,10 @@ static char		gRoot[128], gRunDir[160], gLog[192];
 static STest *	gTest;
 
 static volatile u32 *	gVI;						// In the emulator's memory
-static volatile u32		gFlips, gBlocks, gSilent, gGaps;
+static volatile u32		gReads, gFlips, gBlocks, gSilent, gGaps;
 static void * volatile	gFrame;
 static volatile int		gFrameWidth, gFrameFormat;
-static volatile int		gExited;
+static volatile int		gExited, gStop;
 static short			gSeries[MAX_SECONDS];		// VIs in each measured second
 static u8				gRow[ 480 * 3 ];
 
@@ -281,8 +280,12 @@ static void ApplyScript( SceCtrlData * pad )
 	pad->Ly = py < 0 ? 0 : py > 255 ? 255 : py;
 }
 
+static void StopHere( void ) { while( gStop ) sceKernelSleepThread(); }		// The run is over: hold the emulator's threads
+
 static int HookCtrl( SceCtrlData * pad, int count )
 {
+	StopHere();
+	++gReads;
 	const int result = sceCtrlPeekBufferPositive( pad, count );
 	ApplyScript( pad );
 	return result;
@@ -290,6 +293,7 @@ static int HookCtrl( SceCtrlData * pad, int count )
 
 static int HookSetFrameBuf( void * frame, int width, int format, int sync )
 {
+	StopHere();
 	if( frame && frame != gFrame )
 	{
 		gFrame = frame;
@@ -314,6 +318,7 @@ static int HookReserve( int channel, int samples, int format )
 // Every block of sound is looked at (1 in 16 samples, the same for both emulators): is it silent, or does it end in a gap?
 static int HookAudio( int channel, int left, int right, void * buffer )
 {
+	StopHere();
 	if( channel != gChannel ) return sceAudioOutputPannedBlocking( channel, left, right, buffer );
 	const u32 * s = (const u32 *)buffer;
 	const unsigned n = gBlockSamples;
@@ -335,7 +340,9 @@ static void HookExit( void )
 	for(;;) sceKernelSleepThread();
 }
 
-static int Hook( u32 text, u32 info_offset )
+static u32 gStub[2];		// What was there before, for the log
+
+static int Hook( u32 text, u32 info_offset, int patch )
 {
 	static const struct { const char * lib; u32 nid; void * to; } hooks[] = {
 		{ "sceCtrl", 0x3a622550, HookCtrl }, { "sceCtrl", 0x1f803938, HookCtrl }, { "sceDisplay", 0x289d82fe, HookSetFrameBuf },
@@ -357,9 +364,11 @@ static int Hook( u32 text, u32 info_offset )
 				if( nids[i] == hooks[h].nid && !strcmp( lib, hooks[h].lib ) )
 				{
 					u32 * code = (u32 *)( stub[4] + i * 8 );
+					if( h == 0 ) { gStub[0] = code[0]; gStub[1] = code[1]; }
+					++done;
+					if( !patch ) continue;
 					code[0] = 0x08000000 | ( ( (u32)hooks[h].to >> 2 ) & 0x03ffffff );	// j hook
 					code[1] = 0;
-					++done;
 				}
 		a += words * 4;
 	}
@@ -422,6 +431,7 @@ static const char * Watch( void )
 		if( now - last_change > STALL_SECONDS * 1000000u ) return "hung";
 		if( now - start > t->limit * 1000000u ) return "timeout";
 		if( ( vi & 63 ) == 0 ) scePowerTick( 0 );
+		if( vi > 300 && ( !gFlips || !gReads ) ) return "not-connected";		// The script can't press buttons
 
 		if( state < 2 ) for( int i = 0; i < gNumLines; ++i ) if( gLines[i].shot && !gLines[i].shot_done && vi >= gLines[i].from )
 		{
@@ -493,10 +503,10 @@ static int StartEmulator( void )
 	const int queried = sceKernelQueryModuleInfo( module, &info );
 	if( queried < 0 ) { Log( "# module info failed: %08x\n", queried ); return 0; }
 	const u32 base = info.segmentaddr[0] ? (u32)info.segmentaddr[0] : info.text_addr;
-	const int hooks = Hook( base, info_offset );
+	Hook( base, info_offset, 0 );
+	const u32 loaded = gStub[0], loaded2 = gStub[1];
 	gVI = (volatile u32 *)( base + gTest->vi_offset );
-	Log( "# program at %08x, %d calls watched, free memory %u KB\n", base, hooks, sceKernelTotalFreeMemSize() / 1024 );
-	if( hooks < 5 ) return 0;
+	Log( "# program at %08x, free memory %u KB\n", base, sceKernelTotalFreeMemSize() / 1024 );
 
 	// Started with a game, both emulators skip their menus
 	const int len = snprintf( text, sizeof( text ), "%s/%s/EBOOT.PBP", gRoot, gTest->app ) + 1;
@@ -504,28 +514,12 @@ static int StartEmulator( void )
 	int status = 0;
 	const int started = sceKernelStartModule( module, len + strlen( gRomPath ) + 1, text, &status, NULL );
 	if( started < 0 ) { Log( "# starting failed: %08x\n", started ); return 0; }
-	Log( "# started\n" );
+	// Only now: a PSP connects a program to the system when it starts, which would undo this. PPSSPP does it when loading.
+	// This thread goes before the emulator's, so it has hardly begun.
+	const int hooks = Hook( base, info_offset, 1 );
+	Log( "# started, %d calls watched (%08x %08x loaded, %08x %08x started)\n", hooks, loaded, loaded2, gStub[0], gStub[1] );
+	if( hooks < 5 ) return 0;
 	return 1;
-}
-
-static void Restart( void )
-{
-	char self[192];
-	snprintf( self, sizeof( self ), "%s/EBOOT.PBP", gRoot );
-	struct SceKernelLoadExecVSHParam param;
-	memset( &param, 0, sizeof( param ) );
-	param.size = sizeof( param );
-	param.args = strlen( self ) + 1;
-	param.argp = self;
-	param.key = "game";
-#ifndef COMPARE_NO_SYSTEMCTRL
-	if( !strncmp( self, "ef0:", 4 ) ) sctrlKernelLoadExecVSHEf2( self, &param );
-	else sctrlKernelLoadExecVSHMs2( self, &param );
-#endif
-	struct SceKernelLoadExecParam user = { sizeof( user ), strlen( self ) + 1, self, NULL };
-	sceKernelLoadExec( self, &user );
-	sceKernelExitGame();		// Then the user starts it again: the state file knows where to go on
-	sceKernelSleepThread();
 }
 
 static void Message( const char * text )
@@ -594,7 +588,7 @@ int main( int argc, char * argv[] )
 		sceKernelExitGame();
 		return 0;
 	}
-	snprintf( text, sizeof( text ), "Game %d of %d: %s\n\n  It plays by itself. Press HOME to leave.", index + 1, gNumTests, gTest->name );
+	snprintf( text, sizeof( text ), "Run %d of %d: %s\n\n  It plays by itself. Press HOME to leave.", index + 1, gNumTests, gTest->name );
 	Message( text );
 	snprintf( text, sizeof( text ), "%d %d %u 1\n", run, index, first_kb );
 	WriteAll( state, text );
@@ -613,8 +607,22 @@ int main( int argc, char * argv[] )
 
 	snprintf( text, sizeof( text ), "%d %d %u 0\n", run, index + 1, first_kb );
 	WriteAll( state, text );
+	Log( "# leaving\n" );
+	gStop = 1;
 	sceKernelDelayThread( 500000 );
-	if( gExited ) sceKernelExitGame();		// HOME: the next start goes on with the next game
-	Restart();
+#ifdef COMPARE_AUTO_RESTART
+	char self[192];
+	snprintf( self, sizeof( self ), "%s/EBOOT.PBP", gRoot );
+	struct SceKernelLoadExecParam param = { sizeof( param ), strlen( self ) + 1, self, NULL };
+	sceKernelLoadExec( self, &param );
+#endif
+	if( !gExited )
+	{
+		if( index + 1 < gNumTests ) snprintf( text, sizeof( text ), "Run %d of %d is done (%s).\n\n  Now start PSP64 Compare again from the menu.", index + 1, gNumTests, status );
+		else snprintf( text, sizeof( text ), "Finished, all %d runs are done (%s).", gNumTests, status );
+		Message( text );
+		sceKernelDelayThread( 6000000 );
+	}
+	sceKernelExitGame();
 	return 0;
 }

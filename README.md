@@ -1,48 +1,107 @@
+<div align="center">
+
+<img src="docs/images/logo.png" alt="PSP64" width="170">
+
 # PSP64
 
-A Nintendo 64 emulator for the PSP. It is based on DaedalusX64 and carries a reworked recompiler, new graphics code, fixes from
-mupen64plus and simpler menus. Maintained by jorgechavezxyz.
+**Nintendo 64 games on the PSP.**<br>
+Based on DaedalusX64, with a reworked recompiler, cleaner sound, more working games and simple menus.
 
-**[Download the latest version](https://github.com/jorgechavezxyz/daedalus/releases/latest)** ·
-[What changed](CHANGELOG.md) · [Known issues](KNOWN_ISSUES.md) · [Roadmap](ROADMAP.md)
+[![Latest release](https://img.shields.io/github/v/release/jorgechavezxyz/daedalus?label=release&color=257de0)](https://github.com/jorgechavezxyz/daedalus/releases/latest)
+[![License: GPL-2.0-or-later](https://img.shields.io/badge/license-GPL--2.0--or--later-008a17)](Data/copying.txt)
+![Platform: PSP](https://img.shields.io/badge/platform-PSP-666666)
 
-## Speed on a real PSP
+**[Download](https://github.com/jorgechavezxyz/daedalus/releases/latest)** ·
+[Install](#install) · [Speed](#measured-on-a-real-psp) · [Controls](#controls) · [What changed](CHANGELOG.md) · [Known issues](KNOWN_ISSUES.md)
 
-100% is the speed of a real N64. These were measured on a PSP at 333 MHz by an automatic test that presses the buttons by itself,
-**with sound off**:
+<img src="docs/images/mario64.png" alt="Super Mario 64" width="32%"> <img src="docs/images/mariokart.png" alt="Mario Kart 64" width="32%"> <img src="docs/images/majora.png" alt="Majora's Mask" width="32%">
 
-| Game | 2026-12-24 (test7) | 2026-12-28 (test17) |
-| --- | --- | --- |
-| Super Mario 64 | 154% | **166%** |
-| Mario Kart 64 | 88% | **101%** |
-| Majora's Mask | 100% | **118%** |
+<sub>Pictures taken by PSP64 on a real PSP.</sub>
 
-- These are averages of one run per game. In Majora's Mask, 7 of 100 seconds were under 95%, the slowest at 40%.
-- The numbers are from the code of 1.0.0 RC4. Version 1.0.0 has since only been checked in PPSSPP, which says nothing about PSP speed.
-- With sound on it is slower. How much has not been measured yet.
+</div>
 
-### Compared with DaedalusX64
+## Measured on a real PSP
 
-Not measured yet. [Tools/compare](Tools/compare/README.md) plays the same games, with sound, in the last official release
-(DaedalusX64 1.1.8, 2019) and in PSP64 on the same PSP. The results will be added here when it has run.
+PSP64 1.0.0 against DaedalusX64 1.1.8, the last official release (2019): the same PSP, the same games, **sound on**, buttons pressed by a
+[script](Tools/compare/README.md). Both programs exactly as released.
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/sound-dark.svg">
+  <img src="docs/images/sound-light.svg" alt="Broken sound. PSP64: 0.0, 0.2 and 0.4 percent. DaedalusX64 1.1.8: 12.8, 37.2 and 14.2 percent.">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/speed-dark.svg">
+  <img src="docs/images/speed-light.svg" alt="Average speed with sound. PSP64: 99.7, 93.3 and 94.7 percent. DaedalusX64 1.1.8: 99.9, 89.8 and 93.0 percent.">
+</picture>
+
+- **Sound is where PSP64 is clearly better.** In DaedalusX64, 13 to 37 of every 100 blocks of sound break off. In PSP64 almost none do.
+- **Speed with sound is close.** Super Mario 64 runs at full speed in both. PSP64 is a little faster on average in the two heavier games.
+- **DaedalusX64 wins some numbers too:** it spends more seconds at full speed, and PSP64's slowest second in Mario Kart 64 is slower.
+
+<details>
+<summary><b>All numbers</b></summary>
+
+| Game, with sound | | DaedalusX64 1.1.8 | PSP64 1.0.0 |
+| --- | --- | ---: | ---: |
+| **Super Mario 64** | Average speed | 99.9% | 99.7% |
+| | Slowest second | 99.9% | 96.6% |
+| | Seconds at full speed | 100% | 98% |
+| | Pictures per second | 30.0 | 29.9 |
+| | Broken sound | 12.8% | **0.0%** |
+| **Mario Kart 64** | Average speed | 89.8% | **93.3%** |
+| | Slowest second | **68.3%** | 63.3% |
+| | Seconds at full speed | **24%** | 21% |
+| | Pictures per second | 26.9 | **28.0** |
+| | Broken sound | 37.2% | **0.2%** |
+| **Majora's Mask** | Average speed | 93.0% | **94.7%** |
+| | Slowest second | 20.0% | **48.3%** |
+| | Seconds at full speed | **66%** | 56% |
+| | Pictures per second | 18.5 | 18.7 |
+| | Broken sound | 14.2% | **0.4%** |
+
+- 2026-12-29, 333 MHz, one run per game, each version's own default settings plus sound through the Media Engine. Differences of a few
+  percent can be chance.
+- 100% is a real N64, and with sound on neither version can go much above it. "Full speed" is 97% or more. "Broken sound" counts blocks
+  that contain sound and end in silence; a quiet moment in the music can count too.
+- The two versions load at slightly different speeds, so the scenes are a few seconds apart. In Super Mario 64 Mario takes another way.
+- [Raw results](results/psp/compare-002/results.txt)
+
+</details>
+
+### Without sound
+
+Sound off lifts the 100% limit and shows how much room there is. PSP64 only, code of 1.0.0 RC4, 2026-12-28:
+
+| Super Mario 64 | Mario Kart 64 | Majora's Mask |
+| :---: | :---: | :---: |
+| **166%** | **101%** | **118%** |
 
 ## What is different from DaedalusX64
 
 - **More games run.** 291 games were run with automatic button presses in PPSSPP, and the ones that stopped were fixed (Killer Instinct
   Gold still freezes now and then). That is not the same as playing them: about 30 have picture faults, and most were only seen for a
   few minutes. See the [survey](COMPATIBILITY-SURVEY.md).
-- **Faster.** The recompiler makes shorter code, compiles more instructions, and keeps code it would have thrown away.
+- **Clean sound.** It hardly breaks off any more, and it can follow the game's speed when a scene is slow.
+- **A leaner recompiler.** It makes shorter code, compiles more instructions, and keeps code it would have thrown away.
 - **Better picture.** Fog, clip areas and full texture memory are handled, and there are new microcodes for games that drew nothing.
 - **Safer.** A crash that switched the PSP off has not come back since its fix, and save files are written so that a failure cannot destroy the old one.
 - **Simpler menus.** Plain names, a short explanation for each setting, and changes are kept when you go back. English and 11 translations, some of
   them incomplete.
 
+## Menus
+
+<div align="center">
+<img src="docs/images/menu-games.png" alt="List of games" width="32%"> <img src="docs/images/menu-game-settings.png" alt="Game Settings" width="32%"> <img src="docs/images/menu-pause.png" alt="Pause menu" width="32%">
+</div>
+
 ## Install
 
-You need a PSP with custom firmware.
+> [!NOTE]
+> You need a PSP with custom firmware, and your own games. PSP64 comes without any.
 
 1. Unzip the download and copy the `PSP64` folder to `PSP/GAME/` on the memory card (or the PSP Go's storage).
-2. Put your own games (`.z64`, `.n64` or `.v64`) in `PSP/GAME/PSP64/Roms`. PSP64 comes without games. Unpack ZIP files first.
+2. Put your own games (`.z64`, `.n64` or `.v64`) in `PSP/GAME/PSP64/Roms`. Unpack ZIP files first.
 3. With ARK, switch on high memory for homebrew. It gives PSP64 all the memory of a PSP-2000, 3000 or Go.
 
 Coming from DaedalusX64? Copy `Roms`, `SaveGames`, `SaveStates` and `ControllerConfigs` from your old folder into the PSP64 folder.

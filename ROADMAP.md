@@ -20,7 +20,8 @@ Written 2026-12-27, updated 2026-12-29 for 1.0.0. Overview only; details are in 
   left after test15 and 1 after test16. Some of the others have picture faults. **[PPSSPP]**
 - test8 to test15 have never run on the PSP. test16 (results/psp/test-003) stopped in Majora's Mask, probably an empty battery, see
   KNOWN_ISSUES.md. test17 (test-004) finished all three games. **[PSP]**
-- Not yet compared with an official DaedalusX64 release. The test for it is ready: [Tools/compare](Tools/compare/README.md).
+- Compared with DaedalusX64 1.1.8, both with sound: far fewer breaks in the sound; average speed about the same in Super Mario 64, 3.5
+  points higher in Mario Kart 64, 1.7 in Majora's Mask. 1.1.8 has more seconds at full speed. One run each. **[PSP, compare-002]**
 
 ## 2. Latest improvements
 
@@ -70,7 +71,8 @@ Size: S = small, M = medium, L = large and risky.
 - [x] S: run test16 and test17 on the PSP and compare them with test7.
 - [ ] S: run it twice. Mario Kart's 0.9% difference in test7 may just be variation between runs.
 - [x] S: commit the work, so it isn't only on one disk.
-- [ ] S: run Tools/compare on the PSP (DaedalusX64 1.1.8 and PSP64, same games, with sound) and put the table in the README.
+- [x] S: run Tools/compare on the PSP and put the table in the README.
+- [ ] M: find out why PSP64 has fewer seconds at full speed than 1.1.8 with sound on.
 
 ### Step 2: safe saves
 - [ ] S: a message when a save fails; range checks in display lists.

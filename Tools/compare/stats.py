@@ -14,7 +14,8 @@ def cell(r, text):
     return text(r) if r['status'] == 'ok' else r['status']
 def full(r): return '%d%%' % round(100 * int(r['full_speed_seconds']) / max(1, int(r['seconds'])))
 ROWS = (('Average speed', lambda r: r['speed'] + '%'), ('Slowest second', lambda r: r['slowest_second'] + '%'),
-        ('Time at full speed', full), ('Pictures per second', lambda r: r['fps']))
+        ('Time at full speed', full), ('Pictures per second', lambda r: r['fps']),
+        ('Broken sound', lambda r: '%.1f%%' % (100 * int(r['gaps']) / max(1, int(r['sound_blocks'])))))
 print('| Game, with sound | | DaedalusX64 1.1.8 | PSP64 |\n| --- | --- | --- | --- |')
 for game in dict.fromkeys(g for g, _ in runs):
     old, new = runs.get((game, 'daedalus-1.1.8')), runs.get((game, 'psp64'))

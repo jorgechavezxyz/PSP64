@@ -1,6 +1,10 @@
 # Known issues and findings (updated 2026-12-29)
 
-test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) ran on a real PSP. The rest was only checked in emulators.
+test2, test6, test7, test16 and test17 (2026-12-23, 24 and 28) and 1.0.0 (2026-12-29, with sound) ran on a real PSP. The rest was only
+checked in emulators.
+
+- **With sound on, Mario Kart 64 (93%) and Majora's Mask (95%) are not at full speed all the time** (2026-12-29). The slowest second was 63%
+  and 48%. DaedalusX64 1.1.8 has more seconds at 97% or above in both games, although its average is lower.
 
 - **Majora's Mask stopped once on the real PSP with test16 (= RC3), 2026-12-28; test17 played it to the end the same day.** The most
   likely cause is an empty battery: 27% and not plugged in at the start of that run, 0% at the start of the next one (on the charger).

@@ -52,6 +52,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #ifdef DAEDALUS_PSP_USE_ME
 
 #include "SysPSP/PRX/MediaEngine/me.h"
+#include <pspiofilemgr.h>
 #include "SysPSP/Utility/ModulePSP.h"
 
 EMediaEngineState gMediaEngineState {MES_NOT_STARTED};
@@ -87,11 +88,21 @@ static bool ProbeMediaEngine()
 u32 gAutoloadMETasks = 0;
 #endif
 
+// PPSSPP has no Media Engine: starting it there is an invalid memory access. A real PSP has no such device.
+static bool RunsInPPSSPP()
+{
+	u32 answer = 0;
+	return sceIoDevctl( "kemulator:", 3, nullptr, 0, &answer, sizeof( answer ) ) >= 0 && answer == 1;
+}
+
 // Returns true if the Media Engine is running. A failed start is not retried.
 bool InitialiseMediaEngine()
 {
 	if ( gMediaEngineState == MES_NOT_STARTED )
 	{
+		if( RunsInPPSSPP() )
+			return MediaEngineFailed( "PPSSPP has none" );
+
 		if( CModule::Load("Plugins/mediaengine.prx") < 0 )
 			return MediaEngineFailed( "mediaengine.prx not loaded" );
 

@@ -17,6 +17,7 @@ Against DaedalusX64 1.1.8: sound almost never breaks off (0.0-0.4% of the blocks
   a game takes longer. A saved choice stays as it was.
 - Default change: Sound is "On" (second processor). It is slower than "Off", which is still in Game Settings. Games with saved settings
   keep their choice. This came with the last replacement of the 1.0.0 zip on 2026-12-29; the zips before it had sound off.
+- In PPSSPP, which has no second processor, "On" plays sound on the main CPU. It crashed there before.
 - Everything is called PSP64 now: menus, log, build scripts (`build_psp64.sh`) and the cheat file, `PSP64.cht`. A `Daedalus.cht` still
   works if there is no `PSP64.cht`. The credits and licenses of DaedalusX64 stay. The project
   itself moved to github.com/jorgechavezxyz/PSP64 the same day; the old address still leads there.

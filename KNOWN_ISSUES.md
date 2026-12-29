@@ -79,7 +79,7 @@ checked in emulators.
   - Star Wars Racer and Shadows of the Empire do start; the earlier test stopped before their first picture.
   - Castlevania: Legacy of Darkness drew nothing by VI 4700: fixed in test15, PPSSPP only.
   - Gauntlet Legends runs at ~12 VI/s in PPSSPP; button input with the recompiler is unconfirmed.
-  - PSP-1000: `ulv.q`/`usv.q` corrupt FPU registers.
+  - PSP-1000: only tested in PPSSPP with 32MB of memory so far. `ulv.q` changes FPU registers there; PSP64 no longer uses it on that model since 1.0.1.
   - Light, segment and DKR counts in display lists are not range checked.
   - The recompiler misses some TLB exceptions. (Code compiled from mapped addresses is dropped since test15 when something
     else is mapped there.)

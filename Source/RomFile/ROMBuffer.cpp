@@ -506,6 +506,8 @@ bool RomBuffer::CopyToRam( u8 * p_dst, u32 dst_offset, u32 dst_size, u32 src_off
 	}
 	else
 	{
+		spRomFileCache->Prefetch( src_offset, length );
+
 		while(length > 0)
 		{
 			u8 *	p_chunk_base = 0;

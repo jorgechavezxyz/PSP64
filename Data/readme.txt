@@ -1,4 +1,4 @@
-PSP64 1.0.0
+PSP64 1.0.1
 Copyright (C) 2001-2019 StrmnNrmn
 Copyright (C) 2008-2019 DaedalusX64 Team
 Copyright (C) 2026 jorgechavezxyz

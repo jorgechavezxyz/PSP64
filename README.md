@@ -141,7 +141,7 @@ With the [PSPDEV](https://pspdev.github.io) toolchain:
 ```sh
 export PSPDEV=$HOME/pspdev
 export PATH=$PSPDEV/bin:$PATH
-sh Tools/package_psp64.sh          # makes packages/PSP64-v1.0.0.zip
+sh Tools/package_psp64.sh          # makes packages/PSP64-v1.0.1.zip
 ```
 
 - [Tools/autotest](Tools/autotest/README.md): the speed test on a PSP. [Tools/compare](Tools/compare/README.md): the comparison above.

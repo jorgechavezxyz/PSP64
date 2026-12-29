@@ -14,6 +14,32 @@ homepage: http://wordpress.fx-world.org
 
 #include <string.h>
 
+extern bool PSP_IS_SLIM;
+
+// ulv.q changes FPU registers on a PSP-1000, which can hold values of the running game.
+// Copies 16 bytes at a time with lv.s instead. src 4 byte aligned, dst 16 byte aligned.
+static void CopyBlocksPhat( u8 *& dst8, u8 *& src8, size_t & size )
+{
+	while (size>15)
+	{
+		asm(".set	push\n"					// save assembler option
+			".set	noreorder\n"			// suppress reordering
+			"lv.s s000, 0(%1)\n"
+			"lv.s s001, 4(%1)\n"
+			"lv.s s002, 8(%1)\n"
+			"lv.s s003, 12(%1)\n"
+			"sv.q c000, 0(%0)\n"
+			"addiu  %2, %2, -16\n"
+			"addiu	%1, %1, 16\n"
+			"addiu	%0, %0, 16\n"
+			".set	pop\n"					// restore assembler option
+			:"+r"(dst8),"+r"(src8),"+r"(size)
+			:
+			:"memory"
+			);
+	}
+}
+
 
 // Avoid using VFPU in our audio plugin, otherwise the ME will choke
 //
@@ -96,6 +122,9 @@ void memcpy_vfpu( void* dst, const void* src, size_t size )
 	}
 	else 	//At least src is 4byte and dst is 16byte aligned
     {
+		if( !PSP_IS_SLIM )
+			CopyBlocksPhat( dst8, src8, size );
+
 		while (size>63)
 		{
 			asm(".set	push\n"					// save assembler option
@@ -246,6 +275,9 @@ void memcpy_vfpu_byteswap( void* dst, const void* src, size_t size )
 					}
 					else 	//At least src is 4byte and dst is 16byte aligned
 					{
+						if( !PSP_IS_SLIM )
+							CopyBlocksPhat( dst8, src8, size );
+
 						while (size>63)
 						{
 							asm(".set	push\n"					// save assembler option

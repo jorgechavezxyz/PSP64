@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <psputils.h>
 #include <psputilsforkernel.h>
 
+extern u32 PSP_GetLargestFreeBlock();
 extern "C" { void _DaedalusICacheInvalidate( const void * address, u32 length ); }
 
 struct SCodeBuffer
@@ -214,6 +215,13 @@ bool	CCodeBufferManagerPSP::Initialise()
 	return mPrimaryBuffer.Initialise( 2 * 1024 * 1024 ) &&
 		   mSecondaryBuffer.Initialise( 2 * 1024 * 1024 );
 #else
+	// PSP-1000, or no high memory: 6MB would leave too little for the game, and long sessions would run out.
+	// When it is full only the oldest code goes.
+	if( PSP_GetLargestFreeBlock() < 32 * 1024 * 1024 )
+	{
+		return mPrimaryBuffer.Initialise( 1536 * 1024 ) &&
+			   mSecondaryBuffer.Initialise( 2560 * 1024 );
+	}
 	// 6MB. The second one, for the slow paths and the branch handlers, fills 1.6 times as fast
 	return mPrimaryBuffer.Initialise( 2304 * 1024 ) &&
 		   mSecondaryBuffer.Initialise( 3840 * 1024 );

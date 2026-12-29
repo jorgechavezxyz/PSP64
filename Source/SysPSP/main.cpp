@@ -91,7 +91,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #else
 
 // PSP64 product identity changes Copyright (C) 2026 jorgechavezxyz
-PSP_MODULE_INFO( PSP64 1.0.0, 0, 1, 0 );
+PSP_MODULE_INFO( PSP64 1.0.1, 0, 1, 0 );
 PSP_MAIN_THREAD_ATTR( PSP_THREAD_ATTR_USER | PSP_THREAD_ATTR_VFPU );
 #endif
 

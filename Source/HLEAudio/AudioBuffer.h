@@ -50,12 +50,13 @@ public:
   void SetQueueLimit(u32 num_samples) { mQueueLimit = num_samples; }
 
   // Audio Rate Match: when the game is too slow to keep the queue filled, play up to twice as
-  // slowly (at a lower pitch) instead of leaving gaps.
+  // slowly instead of leaving gaps. The pitch stays the same: short pieces are played again.
   void SetRateMatch(bool enable) { mRateMatch = enable; }
 
 private:
   bool WaitForQueue(u32 max_queued);
   u32 UpdateStretch(u32 output_freq);
+  u32 RepeatPiece(Sample *write_ptr, u32 fresh, s32 longest);
 
   Sample *mBufferBegin;
   Sample *mBufferEnd;
@@ -71,6 +72,7 @@ private:
   Sample mLastIn;  // last input sample of the previous block
   u32 mPhase;      // position after mLastIn of the next output sample, 16.16
   s32 mAvgQueued;  // smoothed queue length
+  s32 mMissing;    // output samples still to add by playing pieces again
   const Sample *mStuckAt; // read position when the sound output was found stopped
 
   // Used by Drain only
@@ -85,6 +87,7 @@ public:
   u32 mGaps;       // times the sound stopped because the queue ran dry
   u32 mGapSamples; // samples of silence played
   u32 mSleptMs;    // time AddSamples slept
+  u32 mPieces;     // pieces played again
 #endif
 };
 

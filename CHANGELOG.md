@@ -4,6 +4,16 @@ Copyright (C) 2026 jorgechavezxyz
 
 This file records PSP64 work. PSP64 remains a GPL-2.0-or-later derivative; see [copying.txt](copying.txt) and keep all upstream notices.
 
+## PSP64 1.0.1 (2026-12-29)
+
+- Sound of slow games keeps its normal pitch. Until now a game at 75% speed played everything about five semitones lower. Now short pieces
+  (9 to 32 ms) that fit are played again, so sound lasts as long as the game takes, without gaps. Setting: Match Sound Rate.
+- PSP-1000: 4MB instead of 6MB for recompiled code, and up to 4MB (about 3MB) instead of 2MB of the game in memory. About 1.5MB more stays
+  free, so that long sessions should not run out. Games with much code (Donkey Kong 64) are recompiled more often.
+- PSP-1000: copying memory no longer uses an instruction (`ulv.q`) that changes numbers of the running game on this model only.
+- Games that don't fit in memory: up to 64KB are read from the memory card at once instead of 8KB pieces, so loads need fewer reads.
+- Checked in PPSSPP with 32MB and 64MB of memory, not on a PSP. PPSSPP doesn't have the `ulv.q` fault, so that fix is unproven.
+
 ## PSP64 1.0.0 (2026-12-29)
 
 The first normal release. After the release it ran three games to the end on a real PSP, with sound (results/psp/compare-002).

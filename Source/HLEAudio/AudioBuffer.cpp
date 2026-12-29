@@ -41,6 +41,12 @@ static const u32 kFadeSamples = 64;
 static const u32 kRefillSamples = 2048;
 // Usual size of a Drain (pspaudiolib)
 static const u32 kDrainSamples = 1024;
+// Pieces played again to fill the time of a slow game: about 9 to 32 ms, a few waves of most sounds.
+static const u32 kMinPiece = 400;
+static const u32 kMaxPiece = 1400;
+static const s32 kUsualPiece = 900;
+// Samples over which the sound changes over to the repeated piece
+static const u32 kBlendSamples = 256;
 // If nothing is played for this long the sound output has stopped: drop samples, don't hang.
 static const u32 kStuckMs = 250;
 
@@ -49,13 +55,13 @@ CAudioBuffer::CAudioBuffer(u32 buffer_size)
       mBufferEnd(mBufferBegin + buffer_size), mReadPtr(mBufferBegin),
       mWritePtr(mBufferBegin), mDrainTime(0), mTicksPerSec(0),
       mQueueLimit(buffer_size - 1), mRateMatch(false), mLastIn{0, 0},
-      mPhase(1 << 16), mAvgQueued(buffer_size - 1),
+      mPhase(1 << 16), mAvgQueued(buffer_size - 1), mMissing(0),
       mStuckAt(nullptr), mLastOut{0, 0}, mRefilling(true), mFadeIn(0), mHeldQueue(0) {
   u64 frequency = 0;
   if (NTiming::GetPreciseFrequency(&frequency))
     mTicksPerSec = (u32)frequency;
 #ifdef DAEDALUS_AUTOLOAD
-  mGaps = mGapSamples = mSleptMs = 0;
+  mGaps = mGapSamples = mSleptMs = mPieces = 0;
 #endif
 }
 
@@ -96,14 +102,13 @@ bool CAudioBuffer::WaitForQueue(u32 max_queued) {
   return true;
 }
 
-// How much longer than normal to play the next block, 16.16. Follows the smoothed queue length,
-// so that one slow frame doesn't bend the pitch.
+// How much longer than normal to play the next block, 16.16. Follows the smoothed queue length.
 u32 CAudioBuffer::UpdateStretch(u32 output_freq) {
   static const u32 kOne = 1 << 16;
   const s32 limit = mQueueLimit;
 
   // Drain takes a large block at a time. Subtract what has been played of the last one, or the
-  // pitch would wobble with the steps.
+  // length would wobble with the steps.
   s32 queued = std::min<s32>(GetNumBufferedSamples(), limit);
   if (mTicksPerSec != 0) {
     const u32 elapsed = GetTicks() - mDrainTime;
@@ -111,14 +116,88 @@ u32 CAudioBuffer::UpdateStretch(u32 output_freq) {
     queued -= (s32)std::min<u64>(played, kDrainSamples);
   }
 
-  mAvgQueued += (queued - mAvgQueued) / 32;
+  mAvgQueued += (queued - mAvgQueued) / 8;
 
   if (!mRateMatch || limit < 2)
     return kOne;
-  // Normal speed down to 2/3 of the limit, half speed at 1/6 of it
-  const s32 range = limit / 2;
+  // Normal speed down to 2/3 of the limit, half speed at 5/12 of it
+  const s32 range = limit / 4;
   const s32 missing = std::clamp<s32>(limit * 2 / 3 - mAvgQueued, 0, range);
   return kOne + (u32)missing * kOne / range;
+}
+
+// Plays the last few ms again, ending at write_ptr, so that slow games get longer sound with the same
+// pitch. The piece that fits best is used, and the sound is blended into it. Only the newest samples,
+// not yet given to Drain, are changed. Returns the number of samples added.
+u32 CAudioBuffer::RepeatPiece(Sample *write_ptr, u32 fresh, s32 longest) {
+  const s32 capacity = mBufferEnd - mBufferBegin;
+  const s32 blend = std::min(fresh, kBlendSamples) & ~7;
+  const s32 end = write_ptr - mBufferBegin;
+  if (blend < 64)
+    return 0;
+
+  // The end of the sound, and everything a piece can start with (one sample in 4), as mono
+  static const s32 kStep = 4;
+  static float recent[(kMaxPiece + kBlendSamples) / kStep];
+  const s32 points = blend / kStep;
+  const s32 count = kMaxPiece / kStep + points;
+  s32 pos = end - count * kStep;
+  if (pos < 0)
+    pos += capacity;
+  for (s32 i = 0; i < count; ++i) {
+    recent[i] = (float)(mBufferBegin[pos].L + mBufferBegin[pos].R);
+    pos += kStep;
+    if (pos >= capacity)
+      pos -= capacity;
+  }
+
+  const float *const tail = recent + count - points;
+  float best = -1.0e30f;
+  s32 piece = kMinPiece;
+  for (s32 lag = kMinPiece / kStep; lag <= longest / kStep; lag += 2) {
+    const float *const other = tail - lag;
+    float product = 0.0f, energy = 1.0f;
+    for (s32 i = 0; i < points; ++i) {
+      product += tail[i] * other[i];
+      energy += other[i] * other[i];
+    }
+    const float score = product * std::abs(product) / energy;
+    if (score > best) {
+      best = score;
+      piece = lag * kStep;
+    }
+  }
+
+  // The piece again after the end, first in full: the blending below changes its last samples
+  s32 from = end - piece;
+  if (from < 0)
+    from += capacity;
+  s32 to = end;
+  for (s32 i = 0; i < piece; ++i) {
+    mBufferBegin[to] = mBufferBegin[from];
+    if (++from == capacity)
+      from = 0;
+    if (++to == capacity)
+      to = 0;
+  }
+
+  // Blend the old end into what comes before the piece
+  s32 a = end - blend;
+  if (a < 0)
+    a += capacity;
+  s32 b = a - piece;
+  if (b < 0)
+    b += capacity;
+  for (s32 i = 0; i < blend; ++i) {
+    const s32 gain = i * 4096 / blend;
+    mBufferBegin[a].L += ((mBufferBegin[b].L - mBufferBegin[a].L) * gain) >> 12;
+    mBufferBegin[a].R += ((mBufferBegin[b].R - mBufferBegin[a].R) * gain) >> 12;
+    if (++a == capacity)
+      a = 0;
+    if (++b == capacity)
+      b = 0;
+  }
+  return piece;
 }
 
 void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
@@ -134,7 +213,8 @@ void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
 
   // Input samples we progress through for each output sample, 16.16
   const u64 rate = ((u64)frequency << 16) / output_freq;
-  const u32 step = std::max<u32>((u32)((rate << 16) / UpdateStretch(output_freq)), 1);
+  const u32 step = std::max<u32>((u32)rate, 1);
+  const u32 stretch = UpdateStretch(output_freq) - (1 << 16);
 
   if (!WaitForQueue(mQueueLimit))
     return;
@@ -144,6 +224,7 @@ void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
   // last sample of the previous block, input n is samples[n - 1].
   const u32 capacity = mBufferEnd - mBufferBegin;
   Sample *write_ptr(mWritePtr);
+  u32 fresh = 0; // samples written since mWritePtr was last moved
   u32 space = capacity - 1 - GetNumBufferedSamples();
   u32 idx = mPhase >> 16;
   u32 frac = mPhase & 0xFFFF;
@@ -154,6 +235,7 @@ void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
       // A block longer than the whole buffer: let what is done so far play first
       std::atomic_thread_fence(std::memory_order_release);
       mWritePtr = write_ptr;
+      fresh = 0;
       if (!WaitForQueue(capacity / 2))
         break;
       space = capacity - 1 - GetNumBufferedSamples();
@@ -168,6 +250,7 @@ void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
     if (++write_ptr == mBufferEnd)
       write_ptr = mBufferBegin;
     --space;
+    ++fresh;
 
     frac += step;
     idx += frac >> 16;
@@ -176,6 +259,23 @@ void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
 
   mLastIn = samples[num_samples - 1];
   mPhase = idx > num_samples ? ((idx - num_samples) << 16) | frac : frac;
+
+  // Make up for the time a slow game takes longer than its sound
+  mMissing = stretch == 0 ? 0 : std::min<s32>(mMissing + (s32)(((u64)fresh * stretch) >> 16), 2 * kMaxPiece);
+  // Never more than the queue holds: the game would have to wait at the next block, and get even slower.
+  const s32 queued = capacity - 1 - space;
+  const s32 wanted = queued < (s32)mQueueLimit / 2 ? kMinPiece / 2 : kUsualPiece; // sooner if it may run dry
+  const s32 longest = std::min<s32>(kMaxPiece, mQueueLimit - queued);
+  if (mMissing >= wanted && longest >= (s32)kMinPiece) {
+    const u32 added = RepeatPiece(write_ptr, fresh, longest);
+    mMissing -= added;
+#ifdef DAEDALUS_AUTOLOAD
+    mPieces += added != 0;
+#endif
+    write_ptr += added;
+    if (write_ptr >= mBufferEnd)
+      write_ptr -= capacity;
+  }
 
   std::atomic_thread_fence(std::memory_order_release); // samples before the pointer
   mWritePtr = write_ptr;

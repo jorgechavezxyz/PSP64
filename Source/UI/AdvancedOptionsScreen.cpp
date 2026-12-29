@@ -101,7 +101,7 @@ IAdvancedOptionsScreen::IAdvancedOptionsScreen( CUIContext * p_context, const Ro
 	mElements.Add( std::make_unique<CBoolSetting>( &mRomPreferences.CleanSceneEnabled, "Clear Screen", "Clears the screen before each frame. Turn on if garbage stays on the screen.", "On", "Off" ) );
 	mElements.Add( std::make_unique<CBoolSetting>( &mRomPreferences.ClearDepthFrameBuffer, "Clear Depth Buffer", "For sun glare in Zelda and the camera in Donkey Kong 64. Leave off elsewhere.", "On", "Off" ) );
 	mElements.Add( std::make_unique<CBoolSetting>( &mRomPreferences.VideoRateMatch, "Match Video Rate", "Can make sluggish games react faster, such as Rayman 2 and Earthworm Jim.", "On", "Off" ) );
-	mElements.Add( std::make_unique<CBoolSetting>( &mRomPreferences.AudioRateMatch, "Match Sound Rate", "When a game runs slowly, plays its sound slower and lower instead of leaving gaps.", "On", "Off" ) );
+	mElements.Add( std::make_unique<CBoolSetting>( &mRomPreferences.AudioRateMatch, "Match Sound Rate", "When a game runs slowly, stretches its sound instead of leaving gaps.", "On", "Off" ) );
 }
 
 

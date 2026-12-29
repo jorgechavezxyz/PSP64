@@ -92,7 +92,7 @@ IROMFileMemory::IROMFileMemory()
 	// PSP-2000/3000/Go: reserve one heap at startup for ROM data / the ROM cache, sized from the
 	// memory actually free (64MB layout: ~30MB; 24MB layout: a few MB). Allocating per ROM
 	// instead fragmented memory and lost ~8MB every time a different ROM was opened.
-	// PSP-1000: small fixed heap, used for the ROM cache only.
+	// PSP-1000: up to 4MB, used for the ROM cache only.
 	//
 	gRomHeapLargestFreeAtInit = PSP_GetLargestFreeBlock();
 	if( PSP_IS_SLIM )
@@ -107,7 +107,14 @@ IROMFileMemory::IROMFileMemory()
 	}
 	else
 	{
-		mCapacity = 2 * 1024 * 1024;
+		const u32 kReserve = 3584 * 1024;		// The emulator needs up to about 2MB more while playing
+		const u32 kMaxHeap = 4 * 1024 * 1024;
+		const u32 kMinHeap = 1 * 1024 * 1024;
+		const u32 free_mem = gRomHeapLargestFreeAtInit;
+		u32 size = free_mem > kReserve ? free_mem - kReserve : 0;
+		if( size > kMaxHeap ) size = kMaxHeap;
+		if( size < kMinHeap ) size = kMinHeap;
+		mCapacity = size & ~0xFFFFu;
 	}
 	mRomMemoryHeap = CMemoryHeap::Create( mCapacity );
 #endif

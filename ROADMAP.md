@@ -43,7 +43,7 @@ Written 2026-12-27, updated 2026-12-29 for 1.0.0. Overview only; details are in 
 - [ ] HOME can lose about the last second of save data; a failed save shows no message.
 - [ ] ROMs with the same file name share their saves.
 - [ ] Light, segment and DKR counts in display lists aren't range checked: a bad value can overwrite memory.
-- [ ] PSP-1000 only: `ulv.q`/`usv.q` corrupt FPU registers.
+- [x] PSP-1000 only: `ulv.q` corrupts FPU registers: not used there since 1.0.1.
 - [ ] Savestates leave out pending PI/SI/SP/DP events, so a load can hang a game.
 
 ### Games that fail

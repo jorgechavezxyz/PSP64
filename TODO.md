@@ -29,7 +29,7 @@ If it crashes: note the step, take a photo of the screen, and keep `exception.tx
 
 ## 2. Bugs to fix first
 
-- [ ] PSP-1000: `ulv.q`/`usv.q` corrupt FPU registers.
+- [x] PSP-1000: `ulv.q` corrupts FPU registers: not used there since 1.0.1.
 - [ ] Range check the light, segment and DKR counts in display lists (a bad value can overwrite memory).
 - [ ] HOME can lose the last ~64 VIs (about a second) of save data.
 - [ ] A failed save shows no message.

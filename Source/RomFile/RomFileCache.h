@@ -40,7 +40,11 @@ class ROMFileCache
 
 		bool				GetChunk( u32 rom_offset, u8 ** p_p_chunk_base, u32 * p_chunk_offset, u32 * p_chunk_size );
 
+		// Reads the missing chunks of a long copy with few, large reads. GetChunk finds them afterwards.
+		void				Prefetch( u32 rom_offset, u32 length );
+
 	private:
+		CacheIdx			AddChunk( u32 address );
 		void				PurgeChunk( CacheIdx cache_idx );
 
 		CacheIdx			GetCacheIndex( u32 address );
@@ -50,6 +54,8 @@ class ROMFileCache
 
 		u8 *				mpStorage;			// Underlying storage. This is carved up between different chunks
 		SChunkInfo *		mpChunkInfo;		// Info about which region a chunk is allocated to
+
+		u8 *				mpReadBuffer;		// For reads of several chunks (may be NULL)
 
 		u32					mChunkMapEntries;	// i.e. Number of chunks in the rom
 		CacheIdx *			mpChunkMap;			// Map allowing quick lookups from address -> chunkidx

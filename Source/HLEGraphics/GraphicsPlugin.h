@@ -35,6 +35,15 @@ class CGraphicsPlugin
 
 		virtual void		UpdateScreen() = 0;
 
+		// The game goes on to draw another image. finished is the one it has drawn since the last picture was shown.
+		virtual void		DrawImageChanged( u32 finished [[maybe_unused]], u32 next [[maybe_unused]], u32 size [[maybe_unused]] ) {}
+
+		// The VI shows an image and the game has not run a single graphics task: the CPU draws the pictures (Namco Museum 64)
+		virtual void		ShowCPUPicture( u32 origin [[maybe_unused]] ) {}
+
+		// Draw what the CPU put into the image being drawn (width: in pixels, size: bytes per pixel) under what follows
+		virtual void		DrawCPUBackground( u32 address [[maybe_unused]], u32 width [[maybe_unused]], u32 size [[maybe_unused]] ) {}
+
 		virtual void		RomClosed() = 0;
 };
 

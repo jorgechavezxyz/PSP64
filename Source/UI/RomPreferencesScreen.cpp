@@ -38,6 +38,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "UISpacer.h"
 #include "UICommand.h"
 #include "Interface/Preferences.h"
+#include "HLEAudio/AudioPlugin.h"
 
 
 namespace
@@ -100,11 +101,37 @@ namespace
 			switch ( *mSetting )
 			{
 				case APM_DISABLED:			return "Disabled";
+#if defined(DAEDALUS_PSP) && defined(DAEDALUS_PSP_USE_ME)
+				case APM_ENABLED_ASYNC:
+					switch( gMediaEngineState )
+					{
+						case MES_RUNNING:		return "Asynchronous (Media Engine on)";
+						case MES_FAILED:		return "Asynchronous (Media Engine failed)";
+						case MES_NOT_STARTED:	break;
+					}
+					return "Asynchronous";
+#else
 				case APM_ENABLED_ASYNC:		return "Asynchronous";
+#endif
 				case APM_ENABLED_SYNC:		return "Synchronous";
 			}
 			return "Unknown";
 		}
+
+#if defined(DAEDALUS_PSP) && defined(DAEDALUS_PSP_USE_ME)
+		virtual const std::string	GetDescription() const
+		{
+			if( *mSetting != APM_ENABLED_ASYNC )
+				return CUISetting::GetDescription();
+			switch( gMediaEngineState )
+			{
+				case MES_RUNNING:		return "The Media Engine is running and does the sound work.";
+				case MES_FAILED:		return std::string( "The Media Engine is not running (" ) + gMediaEngineError + "). The main CPU does the sound work, as in Synchronous. Restart PSP64 to try again.";
+				case MES_NOT_STARTED:	break;
+			}
+			return "Sound work on the Media Engine (faster). It starts with the game's first sound: look here again from the pause menu to see if it runs.";
+		}
+#endif
 
 	private:
 		EAudioPluginMode		*mSetting;
@@ -240,7 +267,7 @@ IRomPreferencesScreen::IRomPreferencesScreen( CUIContext * p_context, const RomI
 	mElements.Add(std::make_unique<CFSkipSetting>( &mRomPreferences.SpeedSyncEnabled, "Limit Framerate", "Limit the refresh rate to 50/25Hz (PAL) or 60/30Hz (NTSC)." ) );
 	mElements.Add(std::make_unique<CBoolSetting>( &mRomPreferences.DynarecEnabled, "Dynamic Recompilation", "Dynamic recompilation gives a considerable speed-up for the ROM emulation.", "Enabled", "Disabled" ) );
 	mElements.Add(std::make_unique<CBoolSetting>( &mRomPreferences.PatchesEnabled, "High Level Emulation", "Whether to use replicated OS function calls (faster) instead of emulating the real ones (slower) (WARNING, can cause instability and/or crash on certain ROMs).", "Enabled", "Disabled" ) );
-	mElements.Add(std::make_unique<CAudioSetting>( &mRomPreferences.AudioEnabled, "Audio", "Whether or not to enable audio emulation, and whether to process the audio asynchronously(fast/buggy) or synchronously(slow)." ) );
+	mElements.Add(std::make_unique<CAudioSetting>( &mRomPreferences.AudioEnabled, "Audio", "Synchronous: the main CPU does the sound work. Asynchronous: the Media Engine does it (faster). Disabled is fastest." ) );
 	mElements.Add(std::make_unique<CAdjustControllerSetting>( &mRomPreferences.ControllerIndex, "Controller" ) );
 
 //	mElements.Add( new CUISpacer( 16 ) );
@@ -259,16 +286,19 @@ void	IRomPreferencesScreen::Update( float elapsed_time[[maybe_unused]], const gl
 {
 	if(old_buttons != new_buttons)
 	{
-		if( new_buttons & PSP_CTRL_CIRCLE )
+		// Newly pressed only: a held button must not act again when another one changes
+		const u32 pressed = new_buttons & ~old_buttons;
+
+		if( pressed & PSP_CTRL_CIRCLE )
 		{
 			OnCancel();
 			return;
 		}
-		if( new_buttons & PSP_CTRL_UP )
+		if( pressed & PSP_CTRL_UP )
 		{
 			mElements.SelectPrevious();
 		}
-		if( new_buttons & PSP_CTRL_DOWN )
+		if( pressed & PSP_CTRL_DOWN )
 		{
 			mElements.SelectNext();
 		}
@@ -276,15 +306,15 @@ void	IRomPreferencesScreen::Update( float elapsed_time[[maybe_unused]], const gl
 		auto element = mElements.GetSelectedElement();
 		if( element != NULL )
 		{
-			if( new_buttons & PSP_CTRL_LEFT )
+			if( pressed & PSP_CTRL_LEFT )
 			{
 				element->OnPrevious();
 			}
-			if( new_buttons & PSP_CTRL_RIGHT )
+			if( pressed & PSP_CTRL_RIGHT )
 			{
 				element->OnNext();
 			}
-			if( new_buttons & (PSP_CTRL_CROSS|PSP_CTRL_START) )
+			if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
 			{
 				element->OnSelected();
 			}
@@ -294,8 +324,8 @@ void	IRomPreferencesScreen::Update( float elapsed_time[[maybe_unused]], const gl
 
 void	IRomPreferencesScreen::Render()
 {
-	static const UITheme::Hint hints[] = {
-		{ UITheme::G_DPAD_LR, "Change" }, { UITheme::G_CROSS, "Select" }, { UITheme::G_CIRCLE, "Cancel" } };
+	std::vector<UITheme::Hint> hints = UITheme::ElementHints( mElements.GetSelectedElement() );
+	hints.push_back( { UITheme::G_CIRCLE, "Cancel" } );
 
 	UITheme::DrawBackground( mpContext );
 	mpContext->SetFontStyle( CUIContext::FS_REGULAR );
@@ -308,7 +338,7 @@ void	IRomPreferencesScreen::Render()
 	}
 
 	UITheme::DrawTitleHeader( mpContext, "Rom Preferences", mRomName.c_str() );
-	UITheme::DrawFooter( mpContext, hints, std::size( hints ) );
+	UITheme::DrawFooter( mpContext, hints );
 }
 
 

@@ -43,6 +43,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "SplashScreen.h"
 #include "System/SystemInit.h"
 #include "Interface/Preferences.h"
+#include "Dialogs.h"
 #include "UITheme.h"
 
 
@@ -51,38 +52,20 @@ namespace
 
 	enum EMenuOption
 	{
-		MO_GLOBAL_SETTINGS = 0,
-		MO_ROMS,
-		MO_SELECTED_ROM,
+		MO_ROMS = 0,
 		MO_SAVESTATES,
+		MO_GLOBAL_SETTINGS,
 		MO_ABOUT,
+		NUM_MENU_OPTIONS,
 	};
-	const s16 NUM_MENU_OPTIONS {MO_ABOUT+1};
-
-	const EMenuOption	MO_FIRST_OPTION [[maybe_unused]] = MO_GLOBAL_SETTINGS;
-	const EMenuOption	MO_LAST_OPTION [[maybe_unused]] = MO_ABOUT;
 
 	const char * const	gMenuOptionNames[ NUM_MENU_OPTIONS ] =
 	{
-		"Settings",
 		"Games",
-		"Selected",
 		"Savestates",
+		"Settings",
 		"About",
 	};
-
-	// Footer button hints for each tab
-	const UITheme::Hint gSettingsHints[] = {
-		{ UITheme::G_DPAD_LR, "Change" }, { UITheme::G_CROSS, "Select" }, { UITheme::G_LR, "Tabs" } };
-	const UITheme::Hint gRomHints[] = {
-		{ UITheme::G_CROSS, "Open" }, { UITheme::G_TRIANGLE, "File names" }, { UITheme::G_DPAD_LR, "A-Z" },
-		{ UITheme::G_SELECT, "Delete" }, { UITheme::G_LR, "Tabs" } };
-	const UITheme::Hint gSelectedHints[] = {
-		{ UITheme::G_CROSS, "Select" }, { UITheme::G_LR, "Tabs" } };
-	const UITheme::Hint gSavestateHints[] = {
-		{ UITheme::G_CROSS, "Load" }, { UITheme::G_SQUARE, "Delete" }, { UITheme::G_CIRCLE, "Back" }, { UITheme::G_LR, "Tabs" } };
-	const UITheme::Hint gAboutHints[] = {
-		{ UITheme::G_LR, "Tabs" } };
 }
 
 class IMainMenuScreen : public CMainMenuScreen, public CUIScreen
@@ -102,26 +85,17 @@ class IMainMenuScreen : public CMainMenuScreen, public CUIScreen
 
 
 	private:
-		static	EMenuOption			AsMenuOption( s32 option );
-
-				EMenuOption			GetPreviousOption() const							{ return AsMenuOption( mCurrentOption - 1 ); }
-				EMenuOption			GetCurrentOption() const							{ return AsMenuOption( mCurrentOption ); }
-				EMenuOption			GetNextOption() const								{ return AsMenuOption( mCurrentOption + 1 ); }
-
-				s32					GetPreviousValidOption() const;
-				s32					GetNextValidOption() const;
-
-				bool				IsOptionValid( EMenuOption option ) const;
-
-				void				OnRomSelected( const char * rom_filename );
+				bool				SelectRom( const char * rom_filename );
+				void				OnRomPlay( const char * rom_filename );
+				void				OnRomOptions( const char * rom_filename );
 				void				OnSavestateSelected( const char * savestate_filename );
 				void				OnStartEmulation();
 
 	private:
 		bool						mIsFinished;
 
-		s32							mCurrentOption;
-		f32							mCurrentDisplayOption;
+		u32							mCurrentOption;
+		bool						mShowRomOptions;		// page of the chosen game, over the Games tab
 
 		CUIComponent *				mOptionComponents[ NUM_MENU_OPTIONS ];
 		CSelectedRomComponent *		mSelectedRomComponent;
@@ -143,9 +117,9 @@ IMainMenuScreen::IMainMenuScreen( CUIContext * p_context )
 :	CUIScreen( p_context )
 ,	mIsFinished( false )
 ,	mCurrentOption( MO_ROMS )
-,	mCurrentDisplayOption( mCurrentOption )
+,	mShowRomOptions( false )
 {
-	for( auto i {0}; i < NUM_MENU_OPTIONS; ++i )
+	for( u32 i = 0; i < NUM_MENU_OPTIONS; ++i )
 	{
 		mOptionComponents[ i ] = nullptr;
 	}
@@ -153,8 +127,7 @@ IMainMenuScreen::IMainMenuScreen( CUIContext * p_context )
 	mSelectedRomComponent = CSelectedRomComponent::Create( mpContext, [this]() { this->OnStartEmulation(); });
 
 	mOptionComponents[ MO_GLOBAL_SETTINGS ]	= CGlobalSettingsComponent::Create( mpContext );
-	mOptionComponents[ MO_ROMS ] 			= CRomSelectorComponent::Create( mpContext, [this](const char *rom ) { this->OnRomSelected(rom); } );
-	mOptionComponents[ MO_SELECTED_ROM ]	= mSelectedRomComponent;
+	mOptionComponents[ MO_ROMS ] 			= CRomSelectorComponent::Create( mpContext, [this](const char *rom ) { this->OnRomPlay(rom); }, [this](const char *rom ) { this->OnRomOptions(rom); } );
 	mOptionComponents[ MO_SAVESTATES ]		= CSavestateSelectorComponent::Create( mpContext, CSavestateSelectorComponent::AT_LOADING,[this](const char* savestate) { this->OnSavestateSelected(savestate); }, std::filesystem::path());
 	mOptionComponents[ MO_ABOUT ]			= CAboutComponent::Create( mpContext );
 
@@ -166,120 +139,51 @@ IMainMenuScreen::~IMainMenuScreen()
 	{
 		delete mOptionComponents[ i ];
 	}
+	delete mSelectedRomComponent;
 }
-
-EMenuOption	IMainMenuScreen::AsMenuOption( s32 option )
-{
-	s32 m = option % static_cast<s32>(NUM_MENU_OPTIONS);
-	if( m < 0 )
-		m += NUM_MENU_OPTIONS;
-
-#ifdef DAEDALUS_ENABLE_ASSERTS
-	DAEDALUS_ASSERT( m >= 0 && m < (s32)NUM_MENU_OPTIONS, "Whoops" );
-#endif
-	return EMenuOption( m );
-}
-
-
-s32	IMainMenuScreen::GetPreviousValidOption() const
-{
-	bool		looped =  false;
-	s32			current_option =  mCurrentOption;
-	EMenuOption	initial_option = AsMenuOption( current_option );
-
-	do
-	{
-		current_option--;
-		looped = AsMenuOption( current_option ) == initial_option;
-	}
-	while( !IsOptionValid( AsMenuOption( current_option ) ) && !looped );
-
-	return current_option;
-}
-
-
-//
-
-s32	IMainMenuScreen::GetNextValidOption() const
-{
-	bool			looped =  false;
-	s32			current_option = mCurrentOption;
-	EMenuOption	initial_option = AsMenuOption( current_option );
-
-	do
-	{
-		current_option++;
-		looped = AsMenuOption( current_option ) == initial_option;
-	}
-	while( !IsOptionValid( AsMenuOption( current_option ) ) && !looped );
-
-	return current_option;
-}
-
-
-//
-
-bool	IMainMenuScreen::IsOptionValid( EMenuOption option ) const
-{
-	// Rom Settings is only valid if a rom has already been selected
-	if( option == MO_SELECTED_ROM )
-	{
-		return !mRomFilename.empty();
-	}
-
-	return true;
-}
-
-
-
-//
 
 void	IMainMenuScreen::Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons )
 {
-	if(old_buttons != new_buttons)
+	const u32 pressed = new_buttons & ~old_buttons;
+
+	if( mShowRomOptions )
 	{
-		if(new_buttons & PSP_CTRL_LTRIGGER)
-		{
-			mCurrentOption = GetPreviousValidOption();
-			new_buttons &= ~PSP_CTRL_LTRIGGER;
-		}
-		if(new_buttons & PSP_CTRL_RTRIGGER)
-		{
-			mCurrentOption = GetNextValidOption();
-			new_buttons &= ~PSP_CTRL_RTRIGGER;
-		}
+		if( pressed & PSP_CTRL_CIRCLE )
+			mShowRomOptions = false;
+		else
+			mSelectedRomComponent->Update( elapsed_time, stick, old_buttons, new_buttons );
+		return;
 	}
 
+	if( pressed & PSP_CTRL_LTRIGGER )
+		mCurrentOption = ( mCurrentOption + NUM_MENU_OPTIONS - 1 ) % NUM_MENU_OPTIONS;
+	if( pressed & PSP_CTRL_RTRIGGER )
+		mCurrentOption = ( mCurrentOption + 1 ) % NUM_MENU_OPTIONS;
 
-	mOptionComponents[ GetCurrentOption() ]->Update( elapsed_time, stick, old_buttons, new_buttons );
+	mOptionComponents[ mCurrentOption ]->Update( elapsed_time, stick, old_buttons, new_buttons );
 }
 
-
-//
 
 void	IMainMenuScreen::Render()
 {
 	UITheme::DrawBackground( mpContext );
-
-	bool enabled[ NUM_MENU_OPTIONS ];
-	for( s32 i = 0; i < NUM_MENU_OPTIONS; ++i )
-	{
-		enabled[ i ] = IsOptionValid( EMenuOption( i ) );
-	}
-
 	mpContext->SetFontStyle( CUIContext::FS_REGULAR );
-	mOptionComponents[ GetCurrentOption() ]->Render();
 
-	UITheme::DrawTabHeader( mpContext, gMenuOptionNames, enabled, NUM_MENU_OPTIONS, GetCurrentOption() );
-
-	switch( GetCurrentOption() )
+	if( mShowRomOptions )
 	{
-	case MO_GLOBAL_SETTINGS:	UITheme::DrawFooter( mpContext, gSettingsHints, std::size( gSettingsHints ) );		break;
-	case MO_ROMS:				UITheme::DrawFooter( mpContext, gRomHints, std::size( gRomHints ) );				break;
-	case MO_SELECTED_ROM:		UITheme::DrawFooter( mpContext, gSelectedHints, std::size( gSelectedHints ) );		break;
-	case MO_SAVESTATES:			UITheme::DrawFooter( mpContext, gSavestateHints, std::size( gSavestateHints ) );	break;
-	case MO_ABOUT:				UITheme::DrawFooter( mpContext, gAboutHints, std::size( gAboutHints ) );			break;
+		mSelectedRomComponent->Render();
+		UITheme::DrawTitleHeader( mpContext, mSelectedRomComponent->GetRomName().c_str(), nullptr );
+		std::vector<UITheme::Hint> hints = mSelectedRomComponent->GetHints();
+		hints.push_back( { UITheme::G_CIRCLE, "Back" } );
+		UITheme::DrawFooter( mpContext, hints );
+		return;
 	}
+
+	mOptionComponents[ mCurrentOption ]->Render();
+	UITheme::DrawTabHeader( mpContext, gMenuOptionNames, NUM_MENU_OPTIONS, mCurrentOption );
+	std::vector<UITheme::Hint> hints = mOptionComponents[ mCurrentOption ]->GetHints();
+	hints.push_back( { UITheme::G_LR, "Tabs" } );
+	UITheme::DrawFooter( mpContext, hints );
 }
 
 void	IMainMenuScreen::Run()
@@ -294,23 +198,33 @@ void	IMainMenuScreen::Run()
 	CGraphicsContext::Get()->ClearAllSurfaces();
 }
 
-void	IMainMenuScreen::OnRomSelected( const char * rom_filename )
+bool	IMainMenuScreen::SelectRom( const char * rom_filename )
 {
 	u32			rom_size;
 	ECicType	boot_type;
 
-	if(ROM_GetRomDetailsByFilename( rom_filename, &mRomID, &rom_size, &boot_type ))
+	if( !ROM_GetRomDetailsByFilename( rom_filename, &mRomID, &rom_size, &boot_type ) )
 	{
-		mRomFilename = rom_filename;
-		mSelectedRomComponent->SetRomID( mRomID );
-		mCurrentOption = MO_SELECTED_ROM;
-		mCurrentDisplayOption = float( mCurrentOption );		// Snap to this
+		gShowDialog->Render( mpContext, "This file is not a readable N64 ROM", true );
+		return false;
 	}
-	else
-	{
-		// XXXX Problem retrieving rom info- should report this!
-		mRomFilename = "";
-	}
+
+	mRomFilename = rom_filename;
+	mSelectedRomComponent->SetRomID( mRomID );
+	return true;
+}
+
+
+void	IMainMenuScreen::OnRomPlay( const char * rom_filename )
+{
+	if( SelectRom( rom_filename ) )
+		OnStartEmulation();
+}
+
+
+void	IMainMenuScreen::OnRomOptions( const char * rom_filename )
+{
+	mShowRomOptions = SelectRom( rom_filename );
 }
 
 
@@ -335,11 +249,21 @@ void	IMainMenuScreen::OnSavestateSelected( const char * savestate_filename )
 	{
 		const std::filesystem::path rom_filename = SaveState_GetRom(savestate_filename);
 
-		System_Open(rom_filename);
-
+		if( rom_filename.empty() )
+		{
+			gShowDialog->Render( mpContext, "The game for this savestate was not found", true );
+			return;
+		}
+		if( !System_Open( rom_filename ) )
+		{
+			gShowDialog->Render( mpContext, "This game could not be opened", true );
+			return;
+		}
 		if( !SaveState_LoadFromFile( savestate_filename ) )
 		{
-			// Should report some kind of error
+			System_Close();
+			gShowDialog->Render( mpContext, "This savestate could not be loaded", true );
+			return;
 		}
 
 		mIsFinished = true;
@@ -349,7 +273,11 @@ void	IMainMenuScreen::OnSavestateSelected( const char * savestate_filename )
 
 void	IMainMenuScreen::OnStartEmulation()
 {
-	System_Open(mRomFilename.c_str());
+	if( !System_Open( mRomFilename ) )
+	{
+		gShowDialog->Render( mpContext, "This game could not be opened", true );
+		return;
+	}
 	mIsFinished = true;
 }
 

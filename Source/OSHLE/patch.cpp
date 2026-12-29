@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Interface/ConfigOptions.h"
 #include "Core/CPU.h"
 #include "Core/DMA.h"
+#include "Core/Interrupt.h"
 #include "Core/Memory.h"
 #include "Core/R4300.h"
 #include "Debug/Registers.h"
@@ -102,12 +103,15 @@ u32 gNumOfOSFunctions;
 #define PATCH_RET_NOT_PROCESSED RET_NOT_PROCESSED(nullptr)
 #define PATCH_RET_NOT_PROCESSED0(name) RET_NOT_PROCESSED(&PATCH_SYMBOL_FUNCTION_ENTRY(name))
 #define PATCH_RET_JR_RA RET_JR_RA()
+// For patches that use the FPU registers: see RET_COP1_UNUSABLE
+#define PATCH_NEEDS_COP1(name) if( (gCPUState.CPUControl[C0_SR]._u32 & SR_CU1) == 0 ) return RET_COP1_UNUSABLE(&PATCH_SYMBOL_FUNCTION_ENTRY(name))
 #define PATCH_RET_ERET RET_JR_ERET()
 
 // Increase this number every time we changed the symbol table
-static const u32 MAGIC_HEADER = 0x80000151;
+static const u32 MAGIC_HEADER = 0x80000152;	// 152: the ROM CRCs follow
 
 static bool gPatchesApplied = false;
+static bool gPatchesInstalled = false;
 
 //u32 g_dwOSStart = 0x00240000;
 //u32 g_dwOSEnd   = 0x00380000;
@@ -122,12 +126,19 @@ static bool Patch_GetCache();
 static void Patch_FlushCache();
 
 static void Patch_ApplyPatch(u32 i);
+static u32  Patch_HashCode(const PatchSymbol * ps);
 static u32  nPatchSymbols;
 static u32  nPatchVariables;
+
+bool Patch_NeedsPatchAll()
+{
+	return !gPatchesInstalled;
+}
 
 void Patch_Reset()
 {
 	gPatchesApplied = false;
+	gPatchesInstalled = false;
 	gNumOfOSFunctions = 0;
 	Patch_ResetSymbolTable();
 }
@@ -154,12 +165,14 @@ void Patch_ResetSymbolTable()
 void Patch_ApplyPatches()
 {
 	gPatchesApplied = true;
+	gPatchesInstalled = false;
 
 	if (!gOSHooksEnabled)
 		return;
 
 	if (!Patch_GetCache())
 	{
+		Patch_ResetSymbolTable();	// a damaged cache file may have filled in some of it
 		Patch_RecurseAndFind();
 
 		// Tip : Disable this when working on oshle funcs, you save the time to delete hle cache everyttime you need to test :p
@@ -168,6 +181,43 @@ void Patch_ApplyPatches()
 
 	// Do this every time or just when originally patched
 	/*result = */OS_Reset();
+
+	for (u32 i = 0; i < nPatchSymbols; i++)
+	{
+		if (g_PatchSymbols[i]->Found)	g_PatchSymbols[i]->Hash = Patch_HashCode(g_PatchSymbols[i]);
+	}
+}
+
+
+//	The original code of a function
+static u32 Patch_HashCode(const PatchSymbol * ps)
+{
+	u32 num_ops = ~0u;		// Which signature matched isn't kept: the shortest
+	for (const PatchSignature * psig = ps->Signatures; psig->NumOps != 0; ++psig)
+	{
+		if (psig->NumOps < num_ops)	num_ops = psig->NumOps;
+	}
+	if (num_ops == ~0u || ps->Location + num_ops * 4 > gRamSize)	return 0;
+
+	const u32 * p_op = g_pu32RamBase + (ps->Location >> 2);
+	u32 hash = 0;
+	for (u32 i = 0; i < num_ops; i++)
+	{
+		hash = (hash << 5 | hash >> 27) ^ p_op[i];
+	}
+	return hash;
+}
+
+//	A game may load other code over an OS function that it doesn't need any more (NBA Live 2000).
+//	True if a patch has to go, or if the code of one that was left out is back.
+bool Patch_NeedsUpdate()
+{
+	for (u32 i = 0; i < nPatchSymbols; i++)
+	{
+		const PatchSymbol * ps = g_PatchSymbols[i];
+		if (ps->Found && ps->Installed != (ps->Hash == Patch_HashCode(ps)))	return true;
+	}
+	return false;
 }
 
 
@@ -201,24 +251,40 @@ void Patch_PatchAll()
 
 			fprintf(fp, "%s 0x%08x\n", ps->Name, PHYS_TO_K0(ps->Location));
 #endif
-			gNumOfOSFunctions++;
-			Patch_ApplyPatch(i);
+			g_PatchSymbols[i]->Installed = g_PatchSymbols[i]->Hash == Patch_HashCode(g_PatchSymbols[i]);
+			if (g_PatchSymbols[i]->Installed)
+			{
+				gNumOfOSFunctions++;
+				Patch_ApplyPatch(i);
+			}
 		}
 	}
+	gPatchesInstalled = true;
 #ifdef DUMPOSFUNCTIONS
 	fclose(fp);
 #endif
 }
+
+u32 Patch___osDisableInt_Mario();
+u32 Patch___osDisableInt_Zelda();
+u32 Patch___osRestoreInt();
+static const u32 kInterruptPairTime = 8;
 
 void Patch_ApplyPatch(u32 i [[maybe_unused]])
 {
 #ifdef DAEDALUS_ENABLE_DYNAREC
 	u32 pc = g_PatchSymbols[i]->Location;
 
+	// The time a patch takes, in instructions. Only the interrupt pair, which runs all the time, is charged less:
+	// at 100 (it is 8 on the N64) interrupts came at points where they hardly ever come on the N64, and Hydro Thunder
+	// waited for ever for a message. See also ChargeWaitingLoop.
+	const PatchFunction function = g_PatchSymbols[i]->Function;
+	const bool interrupt_pair = function == Patch___osDisableInt_Mario || function == Patch___osDisableInt_Zelda || function == Patch___osRestoreInt;
+
 	CFragment *frag = new CFragment(gFragmentCache.GetCodeBufferManager(),
 									PHYS_TO_K0(pc),
 									g_PatchSymbols[i]->Signatures->NumOps,
-									(void*)g_PatchSymbols[i]->Function);
+									(void*)function, interrupt_pair ? kInterruptPairTime : 100);
 
 	gFragmentCache.InsertFragment(frag);
 #endif
@@ -974,6 +1040,10 @@ static void Patch_FlushCache()
 		u32 data = MAGIC_HEADER;
 		fp.write(reinterpret_cast<char*>(&data), sizeof(data));
 
+		// The cache is named after the ROM file, so record which ROM it describes
+		const u32 crc[2] = { g_ROM.rh.CRC1, g_ROM.rh.CRC2 };
+		fp.write(reinterpret_cast<const char*>(crc), sizeof(crc));
+
 		for (u32 i = 0; i < nPatchSymbols; i++)
 		{
 			if (g_PatchSymbols[i]->Found )
@@ -1035,6 +1105,14 @@ static bool Patch_GetCache()
 			return false;
 		}
 
+		// A different ROM under the same filename: rescan instead of patching wrong addresses
+		u32 crc[2] = { 0, 0 };
+		fp.read(reinterpret_cast<char*>(crc), sizeof(crc));
+		if (!fp || crc[0] != g_ROM.rh.CRC1 || crc[1] != g_ROM.rh.CRC2)
+		{
+			return false;
+		}
+
 		for (u32 i = 0; i < nPatchSymbols; i++)
 		{
 			fp.read(reinterpret_cast<char*>(&data), sizeof(data));
@@ -1043,6 +1121,13 @@ static bool Patch_GetCache()
 				g_PatchSymbols[i]->Found = true;
 				g_PatchSymbols[i]->Location = data;
 				fp.read(reinterpret_cast<char*>(&data), sizeof(data));
+
+				// A cut-off or damaged file must not index past the signatures (null-terminated list)
+				u32 num_signatures = 0;
+				while (g_PatchSymbols[i]->Signatures[num_signatures].NumOps != 0)
+					++num_signatures;
+				if (!fp || data >= num_signatures)
+					return false;
 				g_PatchSymbols[i]->Function = g_PatchSymbols[i]->Signatures[data].Function;
 			}
 			else
@@ -1064,10 +1149,20 @@ static bool Patch_GetCache()
 			}
 		}
 
-		return true;
+		return bool(fp);	// cut off: rescan
 	}
 
 	return false;
+}
+
+//	The OS saves a thread's FPU registers only after its first Coprocessor Unusable exception. Raise it like
+//	the original function would. The thread comes back to the start of the function with the FPU on.
+static u32 RET_COP1_UNUSABLE(PatchSymbol* ps)
+{
+	gCPUState.CurrentPC = gCPUState.TargetPC = PHYS_TO_K0(ps->Location);
+	gCPUState.Delay = NO_DELAY;
+	R4300_Exception_CopUnusuable();
+	return 1;
 }
 
 static u32 RET_NOT_PROCESSED(PatchSymbol* ps)
@@ -1120,6 +1215,10 @@ static u32 RET_JR_ERET()
 	// Ensure we don't execute this in the delay slot
 	gCPUState.Delay = NO_DELAY;
 
+	// Like ERET itself (R4300_TLB_ERET): an interrupt raised while EXL was set must be taken now
+	gCPUState.LLBit = 0;
+	R4300_CheckPendingInterrupts();
+
 	return 0;
 }
 
@@ -1140,6 +1239,7 @@ static u32 ConvertToPhysical(u32 addr)
 
 extern void MemoryUpdateMI( u32 value );
 extern void MemoryUpdateSPStatus( u32 flags );
+bool DLParser_IsWaitingForSignal();
 
 #include "patch_thread_hle.inl"
 #include "patch_cache_hle.inl"

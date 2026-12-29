@@ -22,6 +22,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "Base/Types.h"
 #include "Core/CPU.h"
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 #include "Core/DMA.h"
 #include "Utility/BenchTimers.h"
 
@@ -50,6 +53,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "System/SystemInit.h"
 #include "System/AtomicPrimitives.h"
 #include "Utility/FramerateLimiter.h"
+#include "HLEGraphics/GraphicsPlugin.h"
 #include "Utility/Hash.h"
 #include "Base/Macros.h"
 #include "Debug/PrintOpCode.h"
@@ -92,6 +96,7 @@ static ESaveStateOperation		gSaveStateOperation(SSO_NONE);
 
 const  u32			kInitialVIInterruptCycles = 62500;
 static u32			gVerticalInterrupts = 0;
+extern u32			gRDPFrame;						// Graphics tasks so far
 u32					gCountPerOp = 1;
 static u32			VI_INTR_CYCLES(kInitialVIInterruptCycles);
 u32 CPU_GetVIInterruptCycles() { return VI_INTR_CYCLES; }
@@ -549,6 +554,7 @@ static void HandleSaveStateOperationOnVerticalBlank()
 	if( gSaveStateOperation == SSO_NONE )
 		return;
 	std::scoped_lock lock(gSaveStateMutex);
+	RSP_HLE_FinishAudio();		// RDRAM must not change under the save state
 
 	//
 	// Handle the save state
@@ -575,6 +581,12 @@ static void HandleSaveStateOperationOnVerticalBlank()
 			CPU_ResetFragmentCache();
 			gSaveStateOperation = SSO_NONE;
 		}
+		else if (SaveState_GetRomID( gSaveStateFilename ) == g_ROM.mRomID)
+		{
+			// Damaged state of this game: nothing was loaded, so just carry on
+			// (the path below would restart the game and lose unsaved progress).
+			gSaveStateOperation = SSO_NONE;
+		}
 		else
 		{
 			// Halt the CPU so that we can swap the rom safely and load the savesate.
@@ -599,7 +611,8 @@ static bool HandleSaveStateOperationOnCPUStopRunning()
 	if (!rom_filename.empty())
 	{
 		System_Close();
-		System_Open(rom_filename);
+		if (!System_Open(rom_filename))
+			return false;	// nothing is open any more: back to the menu
 		SaveState_LoadFromFile(gSaveStateFilename);
 	}
 	else
@@ -739,9 +752,17 @@ void CPU_HANDLE_COUNT_INTERRUPT()
 			CPU_AddEvent(VI_INTR_CYCLES, CPU_EVENT_VBL);
 
 			gVerticalInterrupts++;
+#ifdef DAEDALUS_AUTOTEST
+			AutoTest_OnVI( gVerticalInterrupts );
+#endif
 			gVIField ^= ( Memory_VI_GetRegister( VI_STATUS_REG ) >> 6 ) & 1;	// interlaced: alternate fields
 
 			{ BENCH_SCOPE( BENCH_LIMIT ); FramerateLimiter_Limit(); }
+
+#ifdef DAEDALUS_PSP
+			if( gRDPFrame == 0 && gGraphicsPlugin )
+				gGraphicsPlugin->ShowCPUPicture( Memory_VI_GetRegister( VI_ORIGIN_REG ) & 0x00FFFFFF );
+#endif
 
 			Memory_MI_SetRegisterBits(MI_INTR_REG, MI_INTR_VI);
 			R4300_Interrupt_UpdateCause3();
@@ -799,7 +820,7 @@ void CPU_HANDLE_COUNT_INTERRUPT()
 		DMA_AI_Complete();
 		break;
 	case CPU_EVENT_SP:
-		RSP_HLE_Finished(SP_STATUS_TASKDONE|SP_STATUS_BROKE|SP_STATUS_HALT);
+		RSP_HLE_SPEvent();
 		break;
 	case CPU_EVENT_DP:
 		Memory_MI_SetRegisterBits(MI_INTR_REG, MI_INTR_DP);

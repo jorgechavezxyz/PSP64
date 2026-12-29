@@ -33,6 +33,7 @@ class COutStream
 
 		bool					IsOpen() const;
 		bool					Flush();
+		bool					Close();		// false if anything could not be written
 		bool					WriteData( const void * data, u32 length );
 		void					Reset();
 
@@ -40,7 +41,8 @@ class COutStream
 		static const u32		BUFFER_SIZE = 4096;
 		u8						mBuffer[ BUFFER_SIZE ];
 		u32						mBufferCount;
-		void * const			mFile;
+		void *					mFile;
+		bool					mFailed;
 };
 
 class CInStream
@@ -51,6 +53,7 @@ class CInStream
 
 		bool					IsOpen() const;
 		bool					ReadData( void * data, u32 length );
+		bool					IsComplete( u32 min_length );	// whole file decompresses cleanly
 		void					Reset();
 
 	private:

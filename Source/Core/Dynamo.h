@@ -29,3 +29,4 @@ void Dynarec_ClearedCPUStuffToDo();
 void Dynarec_SetCPUStuffToDo();
 
 void CPU_ResetFragmentCache();
+void CPU_CodeMapped( u32 start, u32 end );	// The TLB entry for these addresses was changed

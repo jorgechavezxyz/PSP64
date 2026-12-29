@@ -26,10 +26,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Interface/ConfigOptions.h"
 #include "Core/Memory.h"
 #include "Core/ROM.h"
+#include "HLEGraphics/Microcode.h"
 #include "HLEGraphics/TextureInfo.h"
 #include "Ultra/ultra_gbi.h"
 #include "Utility/Hash.h"
 #include "Utility/Profiler.h"
+#include "Utility/GfxProfile.h"
 
 std::array<const char * const, 8> gImageFormatNames = {"RGBA", "YUV", "CI", "IA", "I", "?1", "?2", "?3"};
 // static const char * const	gImageFormatNames[8] {"RGBA", "YUV", "CI", "IA", "I", "?1", "?2", "?3"};
@@ -55,6 +57,9 @@ u32 TextureInfo::GenerateHashValue( bool force ) const
 #endif
 	// If CRC checking is disabled, always return 0
 	if ( gCheckTextureHashFrequency == 0 && !force ) return 0;
+
+	GFX_SCOPE( GFX_TEXHASH );
+	GFX_COUNT( GFXN_TEX_HASHES, 1 );
 
 	//DAEDALUS_ASSERT( (GetLoadAddress() + Height * Pitch) < 4*1024*1024, "Address of texture is out of bounds" );
 
@@ -87,6 +92,17 @@ u32 TextureInfo::GenerateHashValue( bool force ) const
 
 	u32 step = (u32)(Height * Pitch);	//Get size in bytes, seems to be more accurate (alternative -> Height * Width * (1<<Size) >> 1;)
 
+	// World Driver Championship's texts differ in a few letters, and their tiles claim more lines than they have:
+	// all of what fits in the N64's texture memory counts
+	const bool whole = gUcodeVersion == GBI_ZSORTBOSS;
+	if( whole && step > 4096 )	step = 4096;
+	if( whole && GetFormat() == G_IM_FMT_CI )
+	{
+		const u32 * tlut = (const u32 *)( g_pu8RamBase + GetTlutAddress() );
+		for( u32 z = 0; z < ( GetSize() == G_IM_SIZ_4b ? 8u : 128u ); ++z )
+			hash_value = ( ( hash_value << 1 ) | ( hash_value >> 0x1F ) ) ^ tlut[ z ];
+	}
+
 	if((uintptr_t)ptr_u8 & 0x3)	//Check if aligned to 4 bytes if not then align
 	{
 		ptr_u8 += 4 - ((uintptr_t)ptr_u8 & 0x3);
@@ -98,7 +114,7 @@ u32 TextureInfo::GenerateHashValue( bool force ) const
 
 	//We want to sample the texture data as far apart as possible
 	//if texture is small hash all of it (forced checks hash all of anything up to 1KB, e.g. Zelda font glyphs)
-	if (step < (CHK_ROW << 2) || (force && step <= 256))
+	if (step < (CHK_ROW << 2) || (force && step <= 256) || whole)
 	{
 		for (u32 z = 0; z < step; z++)
 		{

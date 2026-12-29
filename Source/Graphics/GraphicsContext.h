@@ -67,6 +67,17 @@ public:
 	virtual void GetScreenSize(u32 * width, u32 * height) const = 0;
 	virtual void ViewportType(u32 * width, u32 * height) const = 0;
 
+	// Copy the picture drawn so far (or the finished one before it), for games that use it as an image later.
+	// In drawing order. False if not possible.
+	virtual bool SaveScreenImage( bool previous [[maybe_unused]] ) { return false; }
+	// Make the saved picture the current texture (480x272 texels, same as the screen). False if there is none.
+	virtual bool InstallScreenImage() { return false; }
+	virtual void FreeScreenImage() {}
+
+	// The same for the depth buffer: keep a copy, put it back. In drawing order. False if not possible.
+	virtual bool SaveDepth() { return false; }
+	virtual bool RestoreDepth() { return false; }
+
 	virtual void SetDebugScreenTarget( ETargetSurface buffer ) = 0;
 
 	virtual void DumpNextScreen() = 0;

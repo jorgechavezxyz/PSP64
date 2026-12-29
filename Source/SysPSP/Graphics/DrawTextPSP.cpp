@@ -114,7 +114,7 @@ s32 CDrawText::GetTextWidth(EFont font_type, const std::string p_str, u32 length
 }
 
 
-s32 CDrawText::RenderColumn(EFont font_type, s32 x, s32 y, u32 width, float scale, const std::string & str, c32 colour)
+s32 CDrawText::RenderColumn(EFont font_type, s32 x, s32 y, u32 width, s32 line_h, float scale, const std::string & str, c32 colour)
 {
 	intraFont *font(gFonts[font_type]);
 	if (font == nullptr || str.empty())
@@ -125,10 +125,35 @@ s32 CDrawText::RenderColumn(EFont font_type, s32 x, s32 y, u32 width, float scal
 	intraFontSetStyle(font, scale, colour.GetColour(), 0, 0, INTRAFONT_ALIGN_LEFT);
 	u32 length = str.length();
 	const char * text = Translate_Strings(str, length);
-	intraFontPrintColumnEx(font, x, y, width, text, length);
-	// intraFontPrintColumn returns an x position, so estimate the line count from the width
-	const s32 total = static_cast<s32>(intraFontMeasureTextEx(font, text, length));
-	return total <= s32(width) ? 1 : (total + s32(width) - 1) / s32(width);
+	const char * const end = text + length;
+
+	// Break at the last space that fits, or at a line break in the text
+	s32 lines = 0;
+	while (text < end)
+	{
+		const char * line_end = text;
+		const char * next = end;
+		for (const char * p = text; ; ++p)
+		{
+			if (p == end || *p == ' ' || *p == '\n')
+			{
+				if (line_end != text && intraFontMeasureTextEx(font, text, p - text) > f32(width))
+				{
+					next = line_end + 1;
+					break;
+				}
+				line_end = p;
+				next = p == end ? end : p + 1;
+				if (p == end || *p == '\n')
+					break;
+			}
+		}
+		if (line_end > text)
+			intraFontPrintEx(font, x, y + lines * line_h, text, line_end - text);
+		++lines;
+		text = next;
+	}
+	return lines;
 }
 
 

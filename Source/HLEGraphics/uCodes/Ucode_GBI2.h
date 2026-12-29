@@ -407,6 +407,8 @@ void DLParser_GBI2_DMA_IO( MicroCodeCommand command )
 //*****************************************************************************
 void DLParser_GBI2_Quad( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	// While the next command pair is Tri2, add vertices
 	u32 pc = gDlistStack.address[gDlistStackPointer];
 	u32 * pCmdBase = (u32 *)(g_pu8RamBase + pc);
@@ -451,6 +453,8 @@ void DLParser_GBI2_Quad( MicroCodeCommand command )
 // XXX SpiderMan uses this command.DLParser_GBI2_Tri2
 void DLParser_GBI2_Line3D( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	// While the next command pair is Tri2, add vertices
 	u32 pc = gDlistStack.address[gDlistStackPointer];
 	u32 * pCmdBase = (u32 *)(g_pu8RamBase + pc);
@@ -491,6 +495,8 @@ void DLParser_GBI2_Line3D( MicroCodeCommand command )
 //*****************************************************************************
 void DLParser_GBI2_Tri1( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 
 	// While the next command pair is Tri1, add vertices
 	u32 pc = gDlistStack.address[gDlistStackPointer];
@@ -526,6 +532,8 @@ void DLParser_GBI2_Tri1( MicroCodeCommand command )
 //*****************************************************************************
 void DLParser_GBI2_Tri2( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 
 	u32 pc = gDlistStack.address[gDlistStackPointer];
 	u32 * pCmdBase = (u32 *)(g_pu8RamBase + pc);

@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Debug/Registers.h"
 #include "Core/CPU.h"			// Try to remove this cyclic dependency
 #include "Core/R4300.h"
+#include "Core/TLB.h"
 #include "Core/Interrupt.h"
 #include "Debug/DBGConsole.h"
 #include "DynaRec/CodeBufferManager.h"
@@ -68,6 +69,31 @@ namespace
 	const u32	ADDITIONAL_OUTPUT_BYTES = 0;
 #endif
 
+	// Two independent 32-bit hashes, so that a change going unnoticed is not a practical concern
+	inline bool	IsMappedAddress( u32 address )
+	{
+		return address < 0x80000000 || address >= 0xC0000000;
+	}
+
+	// The N64 memory behind an address of code, or null
+	const u32 *	GetSourcePointer( u32 address )
+	{
+		if( IsMappedAddress( address ) )
+		{
+			bool		missing;
+			const u32	physical( TLBEntry::Translate( address, missing ) );
+			if( missing || physical == 0 )	return nullptr;
+			address = 0x80000000 | physical;
+		}
+		return address - 0x80000000 < gRamSize ? reinterpret_cast< const u32 * >( g_pu8RamBase + ( address - 0x80000000 ) ) : nullptr;
+	}
+
+	inline void	HashSourceOp( u32 hash[2], u32 op )
+	{
+		hash[0] = ( ( ( hash[0] << 5 ) | ( hash[0] >> 27 ) ) ^ op ) * 0x9E3779B1u;
+		hash[1] = ( ( ( hash[1] << 13 ) | ( hash[1] >> 19 ) ) + op ) * 0x85EBCA6Bu;
+	}
+
 }
 
 //*************************************************************************************
@@ -98,11 +124,23 @@ CFragment::CFragment( std::shared_ptr<CCodeBufferManager> p_manager,
 ,	mpCache( nullptr )
 #endif
 {
+	mCanCheckSource = !trace.empty();
 	for( const STraceEntry & entry : trace )
 	{
 		if( entry.Address < mMinAddress )		mMinAddress = entry.Address;
 		if( entry.Address + 4 > mMaxAddress )	mMaxAddress = entry.Address + 4;
+
+		if( IsMappedAddress( entry.Address ) )	mIsMapped = true;
+		else if( entry.Address < 0x80000000 || entry.Address >= 0x80000000 + gRamSize )	mCanCheckSource = false;
+
+		// A run stays within one page (4k is the smallest): the next page can be mapped anywhere
+		if( !mSourceRuns.empty() && entry.Address == mSourceRuns.back().Address + mSourceRuns.back().Count * 4 && ( entry.Address & 0xFFF ) != 0 )
+			mSourceRuns.back().Count++;
+		else
+			mSourceRuns.push_back( { entry.Address, 1, {} } );
+		HashSourceOp( mSourceRuns.back().Hash, entry.OpCode._u32 );
 	}
+	if( !mCanCheckSource )	mSourceRuns.clear();
 #ifdef FRAGMENT_RETAIN_ADDITIONAL_INFO
 	mRegisterUsage = register_usage;
 #endif
@@ -115,7 +153,7 @@ CFragment::CFragment( std::shared_ptr<CCodeBufferManager> p_manager,
 // Create a Fragement for Patch Function
 //*************************************************************************************
 CFragment::CFragment(std::shared_ptr<CCodeBufferManager> p_manager, u32 entry_address,
-						u32 function_length, void* function_Ptr)
+						u32 function_length, void* function_Ptr, u32 num_instructions)
 	:	mEntryAddress( entry_address )
 	,	mMinAddress( entry_address )
 	,	mMaxAddress( entry_address + function_length * sizeof( OpCode ) )
@@ -133,7 +171,8 @@ CFragment::CFragment(std::shared_ptr<CCodeBufferManager> p_manager, u32 entry_ad
 	,	mpCache( nullptr )
 #endif
 {
-	Assemble(p_manager, CCodeLabel(function_Ptr));
+	mIsPatch = true;
+	Assemble(p_manager, CCodeLabel(function_Ptr), num_instructions);
 }
 #endif
 //*************************************************************************************
@@ -142,6 +181,65 @@ CFragment::CFragment(std::shared_ptr<CCodeBufferManager> p_manager, u32 entry_ad
 CFragment::~CFragment()
 {
 	delete mpIndirectExitMap;
+}
+
+//*************************************************************************************
+//
+//*************************************************************************************
+bool	CFragment::SourceUnchanged() const
+{
+	if( !mCanCheckSource )	return false;
+
+	for( const SSourceRun & run : mSourceRuns )
+	{
+		const u32 *	p_op( GetSourcePointer( run.Address ) );
+		if( p_op == nullptr || !SameSource( run, p_op ) )	return false;
+	}
+	return true;
+}
+
+bool	CFragment::StartUnchanged() const
+{
+	if( mSourceRuns.empty() )	return true;
+	const u32 *	p_op( GetSourcePointer( mSourceRuns.front().Address ) );
+	return p_op == nullptr || SameSource( mSourceRuns.front(), p_op );		// Not mapped now: nothing is known
+}
+
+bool	CFragment::SameSource( const SSourceRun & run, const u32 * p_op )
+{
+	u32	hash[2] {};
+	for( u32 i = 0; i < run.Count; ++i )
+	{
+		HashSourceOp( hash, p_op[ i ] );
+	}
+	return hash[0] == run.Hash[0] && hash[1] == run.Hash[1];
+}
+
+void	CFragment::GetMappedPages( std::vector< u32 > & pages ) const
+{
+	pages.clear();
+	if( !mIsMapped )	return;
+	for( const SSourceRun & run : mSourceRuns )
+	{
+		// A run never crosses a page
+		const u32	page( run.Address >> 12 );
+		if( IsMappedAddress( run.Address ) && std::find( pages.begin(), pages.end(), page ) == pages.end() )	pages.push_back( page );
+	}
+}
+
+bool	CFragment::HasMappedCode( u32 start, u32 end, bool only_stale ) const
+{
+	if( !mIsMapped )	return false;
+	for( const SSourceRun & run : mSourceRuns )
+	{
+		if( !IsMappedAddress( run.Address ) || run.Address >= end || run.Address + run.Count * 4 <= start )	continue;
+		if( !only_stale )	return true;
+
+		// Of a page that isn't mapped now nothing is known: it is compared when it is mapped again
+		const u32 *	p_op( GetSourcePointer( run.Address ) );
+		if( p_op != nullptr && !SameSource( run, p_op ) )	return true;
+	}
+	return false;
 }
 
 //*************************************************************************************
@@ -550,7 +648,13 @@ namespace
 		u32						Index;
 		CJumpLocation			Jump;
 		RegisterSnapshotHandle	RegisterSnapshot;
+		bool					CheckedCop1 {false};		// Status.CU1 is known to be on
 	};
+
+	bool	UsesCop1( OpCode op_code )
+	{
+		return op_code.op == OP_COPRO1 || op_code.op == OP_LWC1 || op_code.op == OP_LDC1 || op_code.op == OP_SWC1 || op_code.op == OP_SDC1;
+	}
 }
 
 //*************************************************************************************
@@ -618,7 +722,7 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 	std::vector< CJumpLocation >		exception_handler_jumps;
 	std::vector< RegisterSnapshotHandle >   exception_handler_snapshots;
 	std::vector< SBranchHandlerInfo >	branch_handler_info( branch_details.size() );
-//	bool								checked_cop1_usable( false );
+	bool								checked_cop1_usable( false );
 
 	for( u32 i = 0; i < trace.size(); ++i )
 	{
@@ -631,17 +735,6 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 
 		p_generator->UpdateRegisterCaching( i );
 
-		// Check the cop1 usable flag. Do this only once (theoretically it could be toggled mid-fragment but this is unlikely)
-		/*
-		if( op_code.op == OP_COPRO1 && !checked_cop1_usable )
-		{
-			checked_cop1_usable = true;
-
-			// TODO
-			//CJumpLocation	handler( p_generator->GenerateCheckCop1Usable( CheckCop1Usable(), ti.BranchDelaySlot ) );
-			//exception_handler_jumps.push_back( handler );
-		}
-		*/
 
 		const SBranchDetails * p_branch( nullptr );
 		if( branch_idx != INVALID_IDX )
@@ -716,6 +809,17 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 			delay_slot_resume = i + 1 < trace.size() ? trace[ i + 1 ].Address : exit_address;
 		}
 		p_generator->SetDelaySlotResumeAddress( delay_slot_resume );
+
+		// Only once: Status.CU1 doesn't change within a fragment, except by MTC0
+		if( UsesCop1( ti.OpCode ) && !checked_cop1_usable )
+		{
+			checked_cop1_usable = true;
+			p_generator->GenerateCheckCop1Usable( ti.Address, ti.BranchDelaySlot, false );
+		}
+		else if( ti.OpCode.op == OP_COPRO0 && ti.OpCode.cop0_op == Cop0Op_MTC0 )
+		{
+			checked_cop1_usable = false;
+		}
  //PSP, We handle exceptions directly with _ReturnFromDynaRecIfStuffToDo
 #ifdef DAEDALUS_PSP
 		p_generator->GenerateOpCode( ti, ti.BranchDelaySlot, p_branch, &branch_jump);
@@ -735,6 +839,7 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 			branch_handler_info[ branch_idx ].Index = i;
 			branch_handler_info[ branch_idx ].Jump = branch_jump;
 			branch_handler_info[ branch_idx ].RegisterSnapshot = p_generator->GetRegisterSnapshot();
+			branch_handler_info[ branch_idx ].CheckedCop1 = checked_cop1_usable;
 		}
 	}
 #ifdef FRAGMENT_RETAIN_ADDITIONAL_INFO
@@ -778,20 +883,12 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 #ifdef FRAGMENT_SIMULATE_EXECUTION
 			u32			delay_address( ti.Address );
 #endif
-			/*
-#ifdef DAEDALUS_DEBUG_CONSOLE
-			OpCode		delay_op_code( ti.OpCode );
-#endif
-			if( delay_op_code.op == OP_COPRO1 && !checked_cop1_usable )
-			{
-				checked_cop1_usable = true;
-
-				//CJumpLocation	handler( p_generator->GenerateCheckCop1Usable( CheckCop1Usable(), true ) );
-				//exception_handler_jumps.push_back( handler );
-			}
-			*/
 			// This copy runs when the branch went the other way: it exits to details.TargetAddress
 			p_generator->SetDelaySlotResumeAddress( details.Direct ? details.TargetAddress : 0 );
+			if( UsesCop1( ti.OpCode ) && !branch_handler_info[ i ].CheckedCop1 )
+			{
+				p_generator->GenerateCheckCop1Usable( ti.Address, true, true );
+			}
  //PSP, We handle exceptions directly with _ReturnFromDynaRecIfStuffToDo
 #ifdef DAEDALUS_PSP
 			p_generator->GenerateOpCode( ti, true, nullptr, nullptr);
@@ -811,7 +908,7 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 		if( details.Likely )
 		{
 			u32				exit_address = 0;
-			CJumpLocation	jump_location;
+			CJumpLocation	jump_location( nullptr );
 
 			if( details.ConditionalBranchTaken )
 			{
@@ -821,7 +918,9 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 			else
 			{
 				exit_address = branch_instruction_address + 4;
-				jump_location = p_generator->GenerateExitCode( exit_address, details.TargetAddress, num_instructions_executed, no_next_fragment );
+				// Leaves with the delay slot still to do. A fragment that starts there would run on past it instead of
+				// branching: never link this exit.
+				p_generator->GenerateExitCode( exit_address, details.TargetAddress, num_instructions_executed, no_next_fragment );
 			}
 
 			AddPatch( exit_address, jump_location );
@@ -861,7 +960,7 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager,
 //*************************************************************************************
 //
 //*************************************************************************************
-void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager, CCodeLabel function_ptr)
+void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager, CCodeLabel function_ptr, u32 num_instructions)
 {
 	std::vector< CJumpLocation >		exception_handler_jumps;
 	std::vector< RegisterSnapshotHandle> exception_handler_snapshots;
@@ -878,9 +977,9 @@ void CFragment::Assemble( std::shared_ptr<CCodeBufferManager> p_manager, CCodeLa
 #endif
 
 	CJumpLocation jump = p_generator->ExecuteNativeFunction(function_ptr, true);
-	p_generator->GenerateIndirectExitCode(100, mpIndirectExitMap);
+	p_generator->GenerateIndirectExitCode(num_instructions, mpIndirectExitMap);
 	AssemblyUtils::PatchJumpLong(jump, p_generator->GetCurrentLocation());
-	p_generator->GenerateEretExitCode(100, mpIndirectExitMap);
+	p_generator->GenerateEretExitCode(num_instructions, mpIndirectExitMap);
 
 	p_generator->Finalise( HandleException, exception_handler_jumps, exception_handler_snapshots );
 	mFragmentFunctionLength = p_manager->FinaliseCurrentBlock();

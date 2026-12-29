@@ -154,6 +154,8 @@ void InitBlenderMode( u32 blendmode )					// Set Alpha Blender mode
 	{
 	//case 0x0044:					// ?
 	//case 0x0055:					// ?
+	case 0x08c0:					// In * AShade + Fog * 1-A || :In * AIn + In * 1-A		Mia Hamm Soccer - Players
+	case 0x0bc2:					// In * AShade + Fog * 1-A || :In * 0 + In * 1			Mia Hamm Soccer - Ground
 	case 0x0c08:					// In * 0 + In * 1 || :In * AIn + In * 1-A				Tarzan - Medalion in bottom part of the screen
 	//case 0x0c19:					// ?
 	case 0x0f0a:					// In * 0 + In * 1 || :In * 0 + In * 1					SSV - ??? and MM - Walls, Wipeout - Mountains

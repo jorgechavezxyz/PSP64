@@ -28,6 +28,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <map>
 #include <filesystem>
 #include "Utility/IniFile.h"
+#include "Utility/AtomicFile.h"
 #include "Utility/FramerateLimiter.h"
 
 #include "Interface/ConfigOptions.h"
@@ -145,6 +146,7 @@ static RomID RomIDFromString( const char * str )
 bool IPreferences::OpenPreferencesFile( const std::filesystem::path  &filename )
 {
 	mFilename = filename;
+	AtomicFile_Recover( filename );
 
 	auto p_ini_file = CIniFile::Create( filename ) ;
 	// CIniFile * p_ini_file( CIniFile::Create( filename ) );
@@ -341,7 +343,8 @@ fh << "\n"; // Spacer
 // Write out the .ini file, keeping the original comments intact
 void IPreferences::Commit()
 {
-	std::ofstream fh(mFilename);
+	const std::filesystem::path temp( AtomicFile_TempName(mFilename) );
+	std::ofstream fh(temp);
 	if (fh.is_open())
 	{
 		const SGlobalPreferences	defaults;
@@ -375,7 +378,15 @@ void IPreferences::Commit()
 			OutputSectionDetails( it->first, it->second, fh );
 		}
 
-		mDirty = false;
+		fh.close();
+		if (fh.fail())
+		{
+			remove( temp.string().c_str() );
+		}
+		else if (AtomicFile_Commit( mFilename ))
+		{
+			mDirty = false;
+		}
 	}
 }
 
@@ -446,7 +457,7 @@ SRomPreferences::SRomPreferences()
 	,	DoubleDisplayEnabled( true )
 	,	CleanSceneEnabled( false )
 	,	ClearDepthFrameBuffer( false )
-	,	AudioRateMatch( false )
+	,	AudioRateMatch( true )
 	,	VideoRateMatch( false )
 	,	FogEnabled( false )
 	,   MemoryAccessOptimisation( true )
@@ -471,7 +482,7 @@ void SRomPreferences::Reset()
 	DoubleDisplayEnabled       = true;
 	CleanSceneEnabled          = false;
 	ClearDepthFrameBuffer	   = false;
-	AudioRateMatch             = false;
+	AudioRateMatch             = true;
 	VideoRateMatch             = false;
 	FogEnabled                 = false;
 	MemoryAccessOptimisation   = true;
@@ -581,12 +592,9 @@ u32	GetFrameskipValueAsInt( EFrameskipValue value )
 
 EFrameskipValue	GetFrameskipValueFromInt( u32 value )
 {
-//  This is always False
-//	if( value < FV_DISABLED )
-//		return FV_DISABLED;
-
-//	if( value > FV_10 )
-//		return FV_10;
+	// A damaged or hand-edited file must not ask for thousands of skipped frames
+	if( value >= NUM_FRAMESKIP_VALUES )
+		return FV_DISABLED;
 
 	return EFrameskipValue( value );
 }

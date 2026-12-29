@@ -56,7 +56,7 @@ static std::vector<SRomInfo> PopulateRomList()
             {
                 const std::filesystem::path& rom_filename = entry.path();
                 
-                if (std::find(valid_extensions.begin(), valid_extensions.end(), rom_filename.extension()) != valid_extensions.end())
+                if (ROM_HasValidExtension(rom_filename))
                 {
                     SRomInfo info;
                     std::string full_path = rom_filename.string();

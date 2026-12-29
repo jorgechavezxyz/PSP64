@@ -110,8 +110,11 @@ void Flash_DoCommand(u32 FlashRAM_Command)
 				// Erase already performed by the 0x78 command.
 				break;
 			case FLASHRAM_MODE_WRITE:
-				memcpy((u8*)g_pMemoryBuffers[MEM_SAVE] + FlashRAM_Offset, FlashBlock, 128);
-				Save_MarkSaveDirty();
+				if (FlashRAM_Offset + sizeof(FlashBlock) <= kFlashSize)	// the page number comes from the game
+				{
+					memcpy((u8*)g_pMemoryBuffers[MEM_SAVE] + FlashRAM_Offset, FlashBlock, sizeof(FlashBlock));
+					Save_MarkSaveDirty();
+				}
 				break;
 			default:
 				DBGConsole_Msg(0, "Warning: Unknown FlashRam mode: %d", FlashFlag);

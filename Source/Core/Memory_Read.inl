@@ -39,6 +39,9 @@ static const void * ReadMapped( u32 address )
 	gTLBReadHit++;
 #endif
 
+	const STLBRecent & recent( gTLBRecentRead[ ( address >> 12 ) & ( NUM_TLB_RECENT - 1 ) ] );
+	if( recent.Page == ( address & ~0xFFFu ) )	return reinterpret_cast< const void * >( recent.Offset + address );
+
 	u32 physical_addr = TLBEntry::Translate(address, missing);
 	if (physical_addr != 0)
 	{

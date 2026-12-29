@@ -75,6 +75,7 @@ private:
 		u32					Address;		// Base address of texture (same address as from Timg ucode)
 		u32					Pitch;			// May be different from that derived from Image.Pitch
 		bool				Swapped;
+		u32					Bytes;			// Size of the load in TMEM
 	};
 	std::array<RDP_Tile, 8> mTiles;
 	std::array<RDP_TileSize, 8> mTileSizes;

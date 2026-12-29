@@ -44,7 +44,8 @@ std::filesystem::path setBasePath(const std::filesystem::path& path)
     if (! path.has_extension())
     {
         std::cout << "Directory :" << combinedPath << "Created";
-        std::filesystem::create_directories(combinedPath);
+        std::error_code ec;	// a protected or failing card must not end the program
+        std::filesystem::create_directories(combinedPath, ec);
     }
     std::cout << "Path set for:" << path << "to:" << combinedPath << std::endl;
     return combinedPath;

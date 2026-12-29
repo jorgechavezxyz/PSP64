@@ -94,8 +94,8 @@ const u32				INVALID_SLOT = s16( -1 );
 
 
 
-const char * const		SAVING_TITLE_TEXT  = "Select a Slot to Save To";
-const char * const		LOADING_TITLE_TEXT = "Select a Slot to Load From";
+const char * const		SAVING_TITLE_TEXT  = "Save State";
+const char * const		LOADING_TITLE_TEXT = "Load State";
 
 
 // About components
@@ -104,8 +104,8 @@ const char * const		LOADING_TITLE_TEXT = "Select a Slot to Load From";
 #ifndef PSP64_GIT_HASH
 #define PSP64_GIT_HASH "unknown"
 #endif
-const std::string DAEDALUS_VERSION_TEXT = std::string("PSP64 1.0.0 (") + PSP64_GIT_HASH + ")";
-const std::string		DATE_TEXT = "Built ";
+const std::string DAEDALUS_VERSION_TEXT = std::string("PSP64 1.0.0");
+const std::string DAEDALUS_BUILD_TEXT = std::string("Build ") + PSP64_GIT_HASH + ", ";
 
 const char * const		URL_TEXT_1 = "https://github.com/jorgechavezxyz/daedalus";
 const char * const		URL_TEXT_2 = "https://discord.gg/uxQ3JsEs9w";
@@ -119,8 +119,6 @@ const char * const		INFO_TEXT[] =
   "Copyright (C) 2008-2024 DaedalusX64 Team",
   "Copyright (C) 2001-2009 StrmnNrmn",
   "Audio HLE code by Azimer",
-  "",
-  "For news and updates visit:",
 };
 
 
@@ -171,9 +169,9 @@ const char * const		gRomsDirectories[] =
 
 const std::string		gNoRomsText[] =
 {
-  "Daedalus could not find any roms to load.",
-  "Put ROMs in the Roms folder inside PSP64.",
-  "PSP64 recognises .zip, .z64, .v64, .rom, .bin, .pal, .usa and .jap files.",
+  "No games found",
+  "Copy your ROMs to the Roms folder inside the PSP64 folder on the Memory Stick, then restart PSP64.",
+  "File types: .z64 .v64 .n64 .zip .rom .bin .pal .usa .jap",
 };
 ;
 

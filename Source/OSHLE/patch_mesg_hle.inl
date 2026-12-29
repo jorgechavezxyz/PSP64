@@ -201,7 +201,9 @@ TEST_DISABLE_MESG_FUNCS
 
 		gGPR[REG_a0]._u32_0 = FullQueueThread;
 
-		// FIXME - How to we set the status flag here?
+		// Success. If the other thread runs first, __osEnqueueAndYield saves this with the registers
+		// (WCW vs nWo World Tour got the value of an earlier interrupt and stopped).
+		gGPR[REG_v0]._u64 = 0;
 		return Patch_osStartThread();
 	}
 
@@ -311,7 +313,9 @@ TEST_DISABLE_MESG_FUNCS
 
 		gGPR[REG_a0]._u32_0 = EmptyQueueThread;
 
-		// FIXME - How to we set the status flag here?
+		// Success. If the other thread runs first, __osEnqueueAndYield saves this with the registers
+		// (WCW vs nWo World Tour got the value of an earlier interrupt and stopped).
+		gGPR[REG_v0]._u64 = 0;
 		return Patch_osStartThread();
 	}
 

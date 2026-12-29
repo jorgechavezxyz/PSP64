@@ -1,4 +1,7 @@
 
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 #include "Base/Types.h"
 
 #include <unistd.h>
@@ -20,7 +23,9 @@
 #include "Debug/PrintOpCode.h"
 
 
-PspDebugRegBlock *exception_regs;
+// exception.prx writes the whole register block here, so this must be the block itself. It used to
+// be a pointer whose own address was passed: every crash overwrote ~300 bytes of other globals.
+static PspDebugRegBlock exception_regs;
 
 static const char *codeTxt[32] =
 {
@@ -188,6 +193,10 @@ void ExceptionHandler(PspDebugRegBlock * regs)
 	s_in_handler = true;
 	if( first_exception )
 		DumpInformation(regs);
+#ifdef DAEDALUS_AUTOTEST
+	if( AutoTest_Active() )
+		AutoTest_OnCrash( codeTxt[(regs->cause >> 2) & 31] );
+#endif
 
 	pspDebugScreenInit();
     pspDebugScreenSetBackColor(0x00FF0000);

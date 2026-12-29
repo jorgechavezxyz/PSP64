@@ -267,6 +267,11 @@ bool RomBuffer::Open()
 	#ifdef INTRAFONT
 		 intraFontUnload( ltn8 );
 	#endif
+		if( offset < sRomSize )		// read error: don't run a half-loaded ROM
+		{
+			CROMFileMemory::Get()->Free( p_bytes );
+			return false;
+		}
 #endif
 		spRomData = p_bytes;
 		sRomFixed = true;

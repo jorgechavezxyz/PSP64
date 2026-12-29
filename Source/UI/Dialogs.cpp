@@ -32,19 +32,26 @@ std::unique_ptr<CDialog> gShowDialog = std::make_unique<CDialog>();
 
 CDialog::~CDialog() {}
 
-bool CDialog::Render( CUIContext * p_context, const char* message, bool only_dialog )
+// Used before and after a dialog, so the press that opened or answered it isn't also taken by the
+// menu underneath (confirming "Delete" with X would start the next game in the list).
+static void WaitForRelease()
 {
 	SceCtrlData pad;
-	//
-	//	Wait until all buttons are release before continuing
-	//  We do this to avoid any undesirable button input that can be triggered or passed whithin the GUI.
-	//
 	do
 	{
+#ifdef DAEDALUS_PSP
+		sceDisplayWaitVblankStart();
+#endif
 		sceCtrlPeekBufferPositive(&pad, 1);
 		pad.Buttons = UIScript_Buttons( pad.Buttons );
 	}
 	while( (pad.Buttons & 0xffff) != 0 );
+}
+
+bool CDialog::Render( CUIContext * p_context, const char* message, bool only_dialog )
+{
+	SceCtrlData pad;
+	WaitForRelease();
 
 	// Draw the dialog into both buffers once, then just wait for input instead of
 	// redrawing every frame.
@@ -87,12 +94,13 @@ bool CDialog::Render( CUIContext * p_context, const char* message, bool only_dia
 	{
 		sceCtrlPeekBufferPositive(&pad, 1);
 		pad.Buttons = UIScript_Buttons( pad.Buttons );
-		if( only_dialog && (pad.Buttons & 0xffff)!= 0 )	 // Mask off button
-			return true;
-		else if( !only_dialog && (pad.Buttons & PSP_CTRL_CROSS) )
-			return true;
-		else if( !only_dialog && (pad.Buttons & PSP_CTRL_CIRCLE) )
-			return false;
+		const bool confirmed = only_dialog ? (pad.Buttons & 0xffff) != 0 : (pad.Buttons & PSP_CTRL_CROSS) != 0;
+		const bool cancelled = !only_dialog && (pad.Buttons & PSP_CTRL_CIRCLE) != 0;
+		if( confirmed || cancelled )
+		{
+			WaitForRelease();
+			return confirmed;
+		}
 #ifdef DAEDALUS_PSP
 		sceDisplayWaitVblankStart();
 #endif

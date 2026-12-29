@@ -25,6 +25,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 //*****************************************************************************
 void DLParser_Trix_GE( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	// While the next command pair is TriX, add vertices
 	u32 pc = gDlistStack.address[gDlistStackPointer];
 	u32 * pCmdBase = (u32 *)(g_pu8RamBase + pc);

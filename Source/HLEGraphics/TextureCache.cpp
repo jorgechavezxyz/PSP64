@@ -29,6 +29,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "HLEGraphics/TextureInfo.h"
 
 #include "Utility/Profiler.h"
+#include "Utility/GfxProfile.h"
 
 #include <vector>
 #include <algorithm>
@@ -57,6 +58,8 @@ CTextureCache::~CTextureCache()
 	DropTextures();
 }
 
+extern u32 gRDPFrame;
+
 inline u32 CTextureCache::MakeHashIdxA( const TextureInfo & ti )
 {
 	u32 address = ti.GetLoadAddress();
@@ -75,6 +78,7 @@ inline u32 CTextureCache::MakeHashIdxB( const TextureInfo & ti )
 // Purge any textures that haven't been used recently
 void CTextureCache::PurgeOldTextures()
 {
+	GFX_SCOPE( GFX_TEXLOOKUP );
 	#ifdef DAEDALUS_DEBUG_DISPLAYLIST
 	MutexLock lock(GetDebugMutex());
 	#endif
@@ -87,22 +91,63 @@ void CTextureCache::PurgeOldTextures()
 		CachedTexture * texture = mTextures[ i ];
 		if ( texture->HasExpired() )
 		{
-			u32	ixa = MakeHashIdxA( texture->GetTextureInfo() );
-			u32 ixb = MakeHashIdxB( texture->GetTextureInfo() );
-
-			if( mpCacheHashTable[ixa] == texture )
-			{
-				mpCacheHashTable[ixa] = nullptr;
-			}
-			if( mpCacheHashTable[ixb] == texture )
-			{
-				mpCacheHashTable[ixb] = nullptr;
-			}
-
-			mTextures.erase( mTextures.begin() + i );
-
-			delete texture;
+			Remove( i );
 		}
+	}
+}
+
+void CTextureCache::Remove( u32 index )
+{
+	CachedTexture * texture = mTextures[ index ];
+	u32	ixa = MakeHashIdxA( texture->GetTextureInfo() );
+	u32 ixb = MakeHashIdxB( texture->GetTextureInfo() );
+
+	if( mpCacheHashTable[ixa] == texture )
+	{
+		mpCacheHashTable[ixa] = nullptr;
+	}
+	if( mpCacheHashTable[ixb] == texture )
+	{
+		mpCacheHashTable[ixb] = nullptr;
+	}
+
+	mTextures.erase( mTextures.begin() + index );
+
+	delete texture;
+}
+
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+// Texture memory was full: free the textures that were unused for longest until this one fits. Without this, the
+// new scene's textures were drawn as garbage for as long as they stayed in use, because unused ones are only
+// thrown away after 20 frames (Mario Golf: course and text after every change of view).
+bool CTextureCache::EvictOldest()
+{
+	s32 oldest = -1;
+	for( u32 i = 0; i < mTextures.size(); ++i )
+	{
+		if( mTextures[ i ]->CanBeEvicted() &&
+			( oldest < 0 || gRDPFrame - mTextures[ i ]->mFrameLastUsed > gRDPFrame - mTextures[ oldest ]->mFrameLastUsed ) )
+		{
+			oldest = i;
+		}
+	}
+	if( oldest < 0 )
+		return false;
+
+	Remove( oldest );
+	return true;
+}
+
+void CTextureCache::MakeRoomFor( CachedTexture * texture )
+{
+	// Once per display list: some pictures need more memory than there is (Tetrisphere's menu)
+	if( texture->mFrameLastRetry == gRDPFrame )
+		return;
+	texture->mFrameLastRetry = gRDPFrame;
+
+	// Try before evicting too: old textures may have been thrown away since the last attempt
+	while( !texture->RetryAllocation() && EvictOldest() )
+	{
 	}
 }
 
@@ -171,6 +216,8 @@ public:
 // Otherwise, create surfaces, and load texture into memory
 CachedTexture * CTextureCache::GetOrCreateCachedTexture(const TextureInfo & ti)
 {
+	GFX_SCOPE( GFX_TEXLOOKUP );
+	GFX_COUNT( GFXN_TEX_LOOKUPS, 1 );
 	DAEDALUS_PROFILE( "CTextureCache::GetOrCreateCachedTexture" );
 
 	if (ti.GetWidth() > 4096 || ti.GetHeight() > 4096)
@@ -190,18 +237,22 @@ CachedTexture * CTextureCache::GetOrCreateCachedTexture(const TextureInfo & ti)
 	if( mpCacheHashTable[ixa] && mpCacheHashTable[ixa]->GetTextureInfo() == ti )
 	{
 		RECORD_CACHE_HIT( 1, 0 );
-		mpCacheHashTable[ixa]->UpdateIfNecessary();
+		CachedTexture * hit = mpCacheHashTable[ixa];
+		hit->UpdateIfNecessary();
+		if( hit->mOutOfMemory ) MakeRoomFor( hit );
 
-		return mpCacheHashTable[ixa];
+		return hit;
 	}
 
 	u32 ixb = MakeHashIdxB( ti );
 	if( mpCacheHashTable[ixb] && mpCacheHashTable[ixb]->GetTextureInfo() == ti )
 	{
 		RECORD_CACHE_HIT( 1, 0 );
-		mpCacheHashTable[ixb]->UpdateIfNecessary();
+		CachedTexture * hit = mpCacheHashTable[ixb];
+		hit->UpdateIfNecessary();
+		if( hit->mOutOfMemory ) MakeRoomFor( hit );
 
-		return mpCacheHashTable[ixb];
+		return hit;
 	}
 
 	CachedTexture *	texture = nullptr;
@@ -226,6 +277,7 @@ CachedTexture * CTextureCache::GetOrCreateCachedTexture(const TextureInfo & ti)
 	if( texture )
 	{
 		texture->UpdateIfNecessary();
+		if( texture->mOutOfMemory ) MakeRoomFor( texture );
 
 		mpCacheHashTable[ixa] = texture;
 		mpCacheHashTable[ixb] = texture;

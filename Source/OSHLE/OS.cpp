@@ -85,7 +85,6 @@ u32 OS_HLE___osProbeTLB(u32 vaddr)
 	u32 PAddr = ~0;	// Return -1 on failure
 
 	u32 pid = gCPUState.CPUControl[C0_ENTRYHI]._u32 & TLBHI_PIDMASK;
-	u32 vpn2 = vaddr & TLBHI_VPN2MASK;
 	u32 pageMask;
 	u32 entryLo;
 
@@ -95,11 +94,14 @@ u32 OS_HLE___osProbeTLB(u32 vaddr)
 	{
 		const TLBEntry & tlb = g_TLBs[i];
 
-		if( ((tlb.hi & TLBHI_VPN2MASK) == vpn2) && ( (tlb.g) || ((tlb.hi & TLBHI_PIDMASK) == pid) ) )
+		// tlb.mask is PageMask with the low 13 bits set, so this also matches pages larger than 4K
+		if( (((tlb.hi ^ vaddr) & ~tlb.mask) == 0) && ( (tlb.g) || ((tlb.hi & TLBHI_PIDMASK) == pid) ) )
 		{
 
 			// We've found the page, do TLBR
-			pageMask = tlb.mask;
+			// PageMask as the register holds it. With tlb.mask nearly every 4K address counted as an
+			// odd page, 0x1000 too high (Mario Golf drew a display list from the wrong buffer).
+			pageMask = tlb.pagemask;
 
 			pageMask += 0x2000;
 			pageMask >>= 1;

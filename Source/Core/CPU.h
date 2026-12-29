@@ -175,6 +175,8 @@ void	CPU_SetVideoInterruptEventCount( u32 count );
 void	CPU_DynarecEnable();
 void	 CPU_InvalidateICacheRange( u32 address, u32 length );
 void	 CPU_InvalidateICache();
+void	 CPU_CheckOverwrittenCode();
+void	 CPU_InvalidateICacheLine( u32 address );
 void	CPU_SetCompare(u32 value);
 void	CPU_SetCount(u32 value);
 #ifdef DAEDALUS_BREAKPOINTS_ENABLED

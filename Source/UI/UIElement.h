@@ -35,6 +35,7 @@ public:
     virtual ~CUIElement();
 
     virtual bool IsSelectable() const { return true; }
+    virtual bool CanChange() const { return false; }     // Left/Right change its value
 
     virtual void OnSelected() {}        // Selected with Start/X
     virtual void OnNext() {}

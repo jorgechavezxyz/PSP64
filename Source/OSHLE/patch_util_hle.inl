@@ -34,23 +34,28 @@ TEST_DISABLE_UTIL_FUNCS
 	u32 len = gGPR[REG_a2]._u32_0;
 
 	// Set return val here (return dest)
-	gGPR[REG_v0]._s64 = (s64)gGPR[REG_a0]._u32_0;
+	gGPR[REG_v0]._s64 = (s64)gGPR[REG_a0]._s32_0;
 
 	//NOP! fixes SpiderMan
 	if (len == 0)
 		return PATCH_RET_JR_RA;
 
-#if 1	//1->Fast, 0->Old way
-	fast_memcpy_swizzle( (void *)ReadAddress(dst), (void *)ReadAddress(src), len);
-#else
-	//DBGConsole_Msg(0, "memcpy(0x%08x, 0x%08x, %d)", dst, src, len);
 	u8 *pdst = (u8*)ReadAddress(dst);
 	u8 *psrc = (u8*)ReadAddress(src);
-	while(len--)
+
+	if (dst - src < len)
 	{
-		*(u8*)((u32)pdst++ ^ U8_TWIDDLE) = *(u8*)((u32)psrc++ ^ U8_TWIDDLE);
+		// The original copies byte by byte from the start, also here: it repeats the first dst - src bytes.
+		// San Francisco Rush 2049 fills tables that way.
+		while(len--)
+		{
+			*(u8*)((uintptr_t)pdst++ ^ U8_TWIDDLE) = *(u8*)((uintptr_t)psrc++ ^ U8_TWIDDLE);
+		}
 	}
-#endif
+	else
+	{
+		fast_memcpy_swizzle( pdst, psrc, len);
+	}
 
 	return PATCH_RET_JR_RA;
 }
@@ -100,7 +105,7 @@ TEST_DISABLE_UTIL_FUNCS
 		if( SrcChar == 0 ) break;	//Return NULL address
 	}
 
-	gGPR[REG_v0]._s64 = (s64) MatchAddr;
+	gGPR[REG_v0]._s64 = (s64)(s32) MatchAddr;
 
 	return PATCH_RET_JR_RA;
 }
@@ -111,25 +116,18 @@ TEST_DISABLE_UTIL_FUNCS
 // Have yet to see a game that uses this
 u32 Patch_strcmp()
 {
-	u32 i;
 	u32 sA = gGPR[REG_a0]._u32_0;
 	u32 sB = gGPR[REG_a1]._u32_0;
-	u32 len = gGPR[REG_a2]._u32_0;
 	u8 A, B;
-#ifdef DAEDALUS_DEBUG_CONSOLE
-	DBGConsole_Msg(0, "strcmp(%s,%s,%d)", sA, sB, len);
-#endif
-	for (i = 0; (A = Read8Bits(sA+i)) != 0 && i < len; i++)
+
+	do
 	{
-		B = Read8Bits(sB + i);
-		if ( A != B)
-			break;
+		A = Read8Bits(sA++);
+		B = Read8Bits(sB++);
 	}
+	while (A == B && A != 0);
 
-	if (i == len || (A == 0 && Read8Bits(sB + i) == 0))
-		i = 0;
-
-	gGPR[REG_v0]._s64 = (s64)i;
+	gGPR[REG_v0]._s64 = (s64)((s32)A - (s32)B);
 
 	return PATCH_RET_JR_RA;
 }
@@ -147,7 +145,7 @@ TEST_DISABLE_UTIL_FUNCS
 	u32 len = gGPR[REG_a2]._u32_0;
 
 	// Set return val here (return dest)
-	gGPR[REG_v0]._s64 = (s64)gGPR[REG_a1]._u32_0;
+	gGPR[REG_v0]._s64 = (s64)gGPR[REG_a1]._s32_0;
 
 	if (len == 0)
 		return PATCH_RET_JR_RA;
@@ -166,7 +164,7 @@ TEST_DISABLE_UTIL_FUNCS
 		psrc += len;
 		while(len--)
 		{
-            *(u8*)((uintptr_t)pdst-- ^ U8_TWIDDLE) = *(u8*)((uintptr_t)psrc-- ^ U8_TWIDDLE);
+            *(u8*)((uintptr_t)--pdst ^ U8_TWIDDLE) = *(u8*)((uintptr_t)--psrc ^ U8_TWIDDLE);
 		}
 	}
 	else
@@ -238,7 +236,7 @@ u32 Patch_bzero()
 #endif
 
 	// return value of dest
-	gGPR[REG_v0]._s64 = (s64) gGPR[REG_a0]._u32_0;
+	gGPR[REG_v0]._s64 = (s64) gGPR[REG_a0]._s32_0;
 
 	return PATCH_RET_JR_RA;
 }

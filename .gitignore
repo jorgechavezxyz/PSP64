@@ -34,3 +34,5 @@ jpcsp-private/
 /vcpkg_installed/
 /CMakeSettings.json
 .vscode/
+build-release/
+build-test/

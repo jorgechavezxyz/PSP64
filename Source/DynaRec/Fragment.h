@@ -68,8 +68,8 @@ public:
 		CFragment( std::shared_ptr<CCodeBufferManager> p_manager, u32 entry_address, u32 exit_address,
 			const TraceBuffer & trace, SRegisterUsageInfo &	register_usage, const BranchBuffer & branch_details, bool need_indirect_exit_map );
 #ifdef DAEDALUS_ENABLE_OS_HOOKS
-		CFragment(std::shared_ptr<CCodeBufferManager> p_manager, u32 entry_address, u32 input_length, void* function_Ptr);
-		void		Assemble( std::shared_ptr<CCodeBufferManager> p_manager, CCodeLabel native_function);
+		CFragment(std::shared_ptr<CCodeBufferManager> p_manager, u32 entry_address, u32 input_length, void* function_Ptr, u32 num_instructions);
+		void		Assemble( std::shared_ptr<CCodeBufferManager> p_manager, CCodeLabel native_function, u32 num_instructions);
 #endif
 		~CFragment();
 
@@ -91,8 +91,16 @@ public:
 
 		void		SetCache( const CFragmentCache * p_cache );
 
+		// Does N64 memory still hold the instructions this fragment was built from?
+		bool		SourceUnchanged() const;
+		bool		StartUnchanged() const;		// Only the first run of its code: quick
+		bool		CanCheckSource() const						{ return mCanCheckSource; }
+		bool		IsMapped() const							{ return mIsMapped; }		// Has code at TLB-mapped addresses
+		void		GetMappedPages( std::vector< u32 > & pages ) const;		// The 4KB pages of that code
+		bool		HasMappedCode( u32 start, u32 end, bool only_stale ) const;	// ... in this range. Stale: not what is mapped there now
+		bool		IsPatch() const								{ return mIsPatch; }		// OS function replacement
+
 		const FragmentPatchList &	GetPatchList() const		{ return mPatchList; }
-		void		DiscardPatchList()							{ mPatchList.clear(); }
 
 #ifdef FRAGMENT_RETAIN_ADDITIONAL_INFO
 		u32			GetHitCount() const							{ return mHitCount; }
@@ -115,6 +123,19 @@ private:
 		u32								mEntryAddress;
 		u32								mMinAddress;
 		u32								mMaxAddress;
+
+		// The source instructions: runs of consecutive addresses, and a hash over all of them
+		struct SSourceRun
+		{
+			u32		Address;
+			u32		Count;
+			u32		Hash[2];
+		};
+		std::vector< SSourceRun >		mSourceRuns;
+		static bool						SameSource( const SSourceRun & run, const u32 * p_op );
+		bool							mCanCheckSource {false};
+		bool							mIsMapped {false};
+		bool							mIsPatch {false};
 
 		std::vector< SFragmentPatchDetails >	mPatchList;
 

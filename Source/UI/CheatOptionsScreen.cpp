@@ -205,16 +205,19 @@ void	ICheatOptionsScreen::Update( float elapsed_time [[maybe_unused]], const glm
 {
 	if(old_buttons != new_buttons)
 	{
-		if( new_buttons & PSP_CTRL_CIRCLE )
+		// Newly pressed only: a held button must not act again when another one changes
+		const u32 pressed = new_buttons & ~old_buttons;
+
+		if( pressed & PSP_CTRL_CIRCLE )
 		{
 			OnCancel();
 			return;
 		}
-		if( new_buttons & PSP_CTRL_UP )
+		if( pressed & PSP_CTRL_UP )
 		{
 			mElements.SelectPrevious();
 		}
-		if( new_buttons & PSP_CTRL_DOWN )
+		if( pressed & PSP_CTRL_DOWN )
 		{
 			mElements.SelectNext();
 		}
@@ -222,15 +225,15 @@ void	ICheatOptionsScreen::Update( float elapsed_time [[maybe_unused]], const glm
 		auto	element = mElements.GetSelectedElement();
 		if( element != NULL )
 		{
-			if( new_buttons & PSP_CTRL_LEFT )
+			if( pressed & PSP_CTRL_LEFT )
 			{
 				element->OnPrevious();
 			}
-			if( new_buttons & PSP_CTRL_RIGHT )
+			if( pressed & PSP_CTRL_RIGHT )
 			{
 				element->OnNext();
 			}
-			if( new_buttons & (PSP_CTRL_CROSS|PSP_CTRL_START) )
+			if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
 			{
 				element->OnSelected();
 			}
@@ -241,8 +244,8 @@ void	ICheatOptionsScreen::Update( float elapsed_time [[maybe_unused]], const glm
 
 void	ICheatOptionsScreen::Render()
 {
-	static const UITheme::Hint hints[] = {
-		{ UITheme::G_DPAD_LR, "Change" }, { UITheme::G_CROSS, "Select" }, { UITheme::G_CIRCLE, "Cancel" } };
+	std::vector<UITheme::Hint> hints = UITheme::ElementHints( mElements.GetSelectedElement() );
+	hints.push_back( { UITheme::G_CIRCLE, "Cancel" } );
 
 	UITheme::DrawBackground( mpContext );
 	mpContext->SetFontStyle( CUIContext::FS_REGULAR );
@@ -255,7 +258,7 @@ void	ICheatOptionsScreen::Render()
 	}
 
 	UITheme::DrawTitleHeader( mpContext, "Cheats", mRomName.c_str() );
-	UITheme::DrawFooter( mpContext, hints, std::size( hints ) );
+	UITheme::DrawFooter( mpContext, hints );
 }
 
 

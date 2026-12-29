@@ -31,7 +31,7 @@ TEST_DISABLE_TLB_FUNCS
 	u32 addr = gGPR[REG_a0]._u32_0;
 	//DBGConsole_Msg(0, "Probe: 0x%08x -> 0x%08x", VAddr, dwPAddr);
 
-	gGPR[REG_v0]._s64 = (s64)OS_HLE___osProbeTLB( addr );
+	gGPR[REG_v0]._s64 = (s64)(s32)OS_HLE___osProbeTLB( addr );
 
 	return PATCH_RET_JR_RA;
 }
@@ -45,7 +45,7 @@ TEST_DISABLE_TLB_FUNCS
 	u32 addr = gGPR[REG_a0]._u32_0;
 	//DBGConsole_Msg(0, "osVirtualToPhysical(0x%08x)", addr);
 
-	gGPR[REG_v0]._s64 = (s64)ConvertToPhysical( addr );
+	gGPR[REG_v0]._s64 = (s64)(s32)ConvertToPhysical( addr );
 
 	return PATCH_RET_JR_RA;
 }
@@ -60,7 +60,7 @@ TEST_DISABLE_TLB_FUNCS
 	u32 addr = gGPR[REG_a0]._u32_0;
 	//DBGConsole_Msg(0, "osVirtualToPhysical(0x%08x)", (u32)gGPR[REG_a0]);
 
-	gGPR[REG_v0]._s64 = (s64)ConvertToPhysical( addr );
+	gGPR[REG_v0]._s64 = (s64)(s32)ConvertToPhysical( addr );
 
 	return PATCH_RET_JR_RA;
 }

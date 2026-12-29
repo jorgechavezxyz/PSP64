@@ -25,12 +25,14 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <memory>
 #include <string>
+#include <vector>
 
 #include "Base/Types.h"
 #include "Graphics/ColourValue.h"
 #include "UI/Menu.h"
 
 class CUIContext;
+class CUIElement;
 class CNativeTexture;
 
 namespace UITheme
@@ -87,14 +89,19 @@ namespace UITheme
 
 	// Full screen pieces
 	void	DrawBackground( CUIContext * ctx );
-	// Tab strip on the left, status text (battery/clock) on the right. `active` < 0 for none.
-	// `enabled` may be null (all tabs enabled).
-	void	DrawTabHeader( CUIContext * ctx, const char * const * tabs, const bool * enabled, u32 num_tabs, s32 active );
+	// Wordmark and tab strip on the left, status text (battery/clock) on the right.
+	void	DrawTabHeader( CUIContext * ctx, const char * const * tabs, u32 num_tabs, s32 active );
 	// Plain title header for sub screens, with optional subtitle on the right (e.g. rom name).
 	void	DrawTitleHeader( CUIContext * ctx, const char * title, const char * subtitle );
 	void	DrawFooter( CUIContext * ctx, const Hint * hints, u32 num_hints );
+	inline void	DrawFooter( CUIContext * ctx, const std::vector<Hint> & hints )	{ DrawFooter( ctx, hints.data(), hints.size() ); }
+	// "Change" for a setting, "Select" for a command, nothing for a row that takes neither.
+	std::vector<Hint>	ElementHints( const CUIElement * element );
 	// Description box above the footer, word-wrapped (up to three lines, clipped).
 	void	DrawInfo( CUIContext * ctx, const std::string & text );
+
+	// `text` cut to `max_w` pixels, ending in "..." if it doesn't fit.
+	std::string	FitText( CUIContext * ctx, const std::string & text, s32 max_w );
 
 	// Pieces used by lists
 	void	DrawSelectionBand( CUIContext * ctx, s32 x, s32 y, s32 w, s32 h );

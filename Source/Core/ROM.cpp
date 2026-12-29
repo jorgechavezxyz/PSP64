@@ -18,8 +18,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 
+#include <vector>
 #include "Base/Types.h"
 #include "ROM.h"
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 
 #include <stdio.h>
 #include <cstring>
@@ -83,12 +87,66 @@ static void DumpROMInfo( const ROMHeader & header )
 
 }
 
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+// The sum the boot code makes of the first megabyte, compared with the header like it does.
+static bool ROM_BootChecksumMatches( ECicType cic_chip )
+{
+	const u32 seed = cic_chip == CIC_6103 ? 0xA3886759 : cic_chip == CIC_6105 ? 0xDF26F436 : cic_chip == CIC_6106 ? 0x1FEA617A : 0xF8CA4DDC;
+	const u32 length = 0x100000;
+	if( RomBuffer::GetRomSize() < RAMROM_GAME_OFFSET + length )	return true;
+
+	u32	header[ 16 ];
+	u32	boot[ 64 ];			// CIC-6105 mixes in this part of its boot code
+	RomBuffer::GetRomBytesRaw( header, 0, sizeof( header ) );
+	RomBuffer::GetRomBytesRaw( boot, 0x750, sizeof( boot ) );
+
+	std::vector< u32 >	words( 4096 );
+	const u32 chunk = words.size() * 4;
+	u32 t1 = seed, t2 = seed, t3 = seed, t4 = seed, t5 = seed, t6 = seed;
+	for( u32 offset = 0; offset < length; offset += chunk )
+	{
+		RomBuffer::GetRomBytesRaw( words.data(), RAMROM_GAME_OFFSET + offset, chunk );
+		for( u32 i = 0; i < words.size(); ++i )
+		{
+			const u32 d = words[ i ];
+			const u32 r = ( d << ( d & 31 ) ) | ( d >> ( ( 32 - ( d & 31 ) ) & 31 ) );
+			if( t6 + d < t6 )	++t4;
+			t6 += d;
+			t3 ^= d;
+			t5 += r;
+			t2 ^= t2 > d ? r : t6 ^ d;
+			t1 += ( cic_chip == CIC_6105 ? boot[ i & 63 ] : t5 ) ^ d;
+		}
+	}
+
+	u32 crc1 = t6 ^ t4 ^ t3;
+	u32 crc2 = t5 ^ t2 ^ t1;
+	if( cic_chip == CIC_6103 )		{ crc1 = ( t6 ^ t4 ) + t3; crc2 = ( t5 ^ t2 ) + t1; }
+	else if( cic_chip == CIC_6106 )	{ crc1 = t6 * t4 + t3; crc2 = t5 * t2 + t1; }
+	return crc1 == header[ 4 ] && crc2 == header[ 5 ];
+}
+
 static void ROM_SimulatePIFBoot( ECicType cic_chip, u32 Country )
 {
 	// Copy low 1000 bytes to MEM_SP_MEM
 	RomBuffer::GetRomBytesRaw( (u8*)g_pMemoryBuffers[MEM_SP_MEM] + RAMROM_BOOTSTRAP_OFFSET,
 		   RAMROM_BOOTSTRAP_OFFSET,
 		   RAMROM_GAME_OFFSET - RAMROM_BOOTSTRAP_OFFSET );
+
+	// The boot code adds up the first megabyte of the game and stops for good if the result isn't the one in
+	// the header. Damaged and modified ROMs start in other emulators, which don't run this code: for those,
+	// skip the two branches (lw t0,16(t3); bne a3,t0,+6; nop; lw t0,20(t3); bne s0,t0,+3), the same for every CIC.
+	const bool skip_check = !ROM_BootChecksumMatches( cic_chip );
+	u32 * p_boot = (u32*)g_pMemoryBuffers[MEM_SP_MEM];
+	for( u32 i = RAMROM_BOOTSTRAP_OFFSET / 4; skip_check && i + 4 < RAMROM_GAME_OFFSET / 4; ++i )
+	{
+		if( p_boot[i] == 0x8d680010 && p_boot[i+1] == 0x14e80006 && p_boot[i+3] == 0x8d680014 && p_boot[i+4] == 0x16080003 )
+		{
+			p_boot[i+1] = 0;
+			p_boot[i+4] = 0;
+			break;
+		}
+	}
 
 	// Need to copy to SP_IMEM for CIC-6105 boot.
 	u8 * pIMemBase = (u8*)g_pMemoryBuffers[ MEM_SP_MEM ] + 0x1000;
@@ -422,6 +480,9 @@ void SpecificGameHacks( const ROMHeader & id )
 		g_ROM.ZELDA_HACK = true;
 		g_ROM.GameHacks = ZELDA_MM;
 		break;
+	case 0x5253:	//Rogue Squadron
+		g_ROM.LOAD_T1_HACK = true;
+		break;
 	case 0x5356:	//SSV
 		g_ROM.LOAD_T1_HACK = true;
 		g_ROM.TLUT_HACK = true;
@@ -490,6 +551,9 @@ bool ROM_LoadFile()
 		{
 			preferences.Reset();
 		}
+#ifdef DAEDALUS_AUTOTEST
+		AutoTest_Preferences( &preferences );
+#endif
 
 		return ROM_LoadFile( rom_id, settings, preferences );
 	}

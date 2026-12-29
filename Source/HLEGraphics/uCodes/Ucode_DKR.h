@@ -201,6 +201,8 @@ void DLParser_Set_Addr_DKR( MicroCodeCommand command )
 //*****************************************************************************
 void DLParser_DMA_Tri_DKR( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	u32 address = RDPSegAddr(command.inst.cmd1);
 	u32 count = (command.inst.cmd0 >> 4) & 0x1F;	//Count should never exceed 16
 

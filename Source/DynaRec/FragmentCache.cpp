@@ -31,7 +31,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "DynaRec/DynaRecProfile.h"
 #include "DynaRec/Fragment.h"
 #include "DynaRec/FragmentCache.h"
+#include "DynaRec/IndirectExitMap.h"
 #include "Debug/DBGConsole.h"
+#include "Utility/BenchTimers.h"
 #include "Utility/Profiler.h"
 
 
@@ -51,6 +53,7 @@ CFragmentCache::CFragmentCache()
 ,	mpCachedFragment( nullptr )
 {
 	std::memset( mpCacheHashTable.data(), 0, mpCacheHashTable.size() * sizeof(mpCacheHashTable[0]));
+	IndirectExitMap_ForgetTargets();
 
 	mFragments.reserve( 2000 );
 
@@ -88,16 +91,7 @@ CFragment * CFragmentCache::LookupFragment( u32 address ) const
 
 		if ( address != mpCacheHashTable[ix].addr )
 		{
-			SFragmentEntry				entry( address, nullptr );
-			FragmentVec::const_iterator	it( std::lower_bound( mFragments.begin(), mFragments.end(), entry ) );
-			if( it != mFragments.end() && it->Address == address )
-			{
-				mpCachedFragment = it->Fragment;
-			}
-			else
-			{
-				mpCachedFragment = nullptr;
-			}
+			mpCachedFragment = FindFragment( address );
 
 			// put in hash table
 			mpCacheHashTable[ix].addr = address;
@@ -139,16 +133,7 @@ CFragment * CFragmentCache::LookupFragmentQ( u32 address ) const
 #ifdef HASH_TABLE_STATS
 			miss++;
 #endif
-			SFragmentEntry				entry( address, nullptr );
-			FragmentVec::const_iterator	it( std::lower_bound( mFragments.begin(), mFragments.end(), entry ) );
-			if( it != mFragments.end() && it->Address == address )
-			{
-				mpCachedFragment = it->Fragment;
-			}
-			else
-			{
-				mpCachedFragment = nullptr;
-			}
+			mpCachedFragment = FindFragment( address );
 
 			// put in hash table
 			mpCacheHashTable[ix].addr = address;
@@ -174,6 +159,34 @@ CFragment * CFragmentCache::LookupFragmentQ( u32 address ) const
 	return mpCachedFragment;
 }
 
+CFragment * CFragmentCache::FindFragment( u32 address ) const
+{
+	const FragmentVec::const_iterator	sorted_end( mFragments.begin() + mSortedCount );
+	const FragmentVec::const_iterator	it( std::lower_bound( mFragments.begin(), sorted_end, SFragmentEntry( address, nullptr ) ) );
+	if( it != sorted_end && it->Address == address )	return it->Fragment;
+	for( FragmentVec::const_iterator n = sorted_end; n != mFragments.end(); ++n )
+	{
+		if( n->Address == address )	return n->Fragment;
+	}
+	return nullptr;
+}
+
+void CFragmentCache::SortFragments()
+{
+	if( mSortedCount == mFragments.size() )	return;
+	FragmentVec	sorted( mFragments.begin() + mSortedCount, mFragments.end() );
+	std::sort( sorted.begin(), sorted.end() );
+
+	// Merge from the back, so that it needs no second list
+	u32	out( mFragments.size() ), old( mSortedCount ), next( sorted.size() );
+	while( next > 0 )
+	{
+		if( old > 0 && sorted[ next - 1 ] < mFragments[ old - 1 ] )	mFragments[ --out ] = mFragments[ --old ];
+		else														mFragments[ --out ] = sorted[ --next ];
+	}
+	mSortedCount = mFragments.size();
+}
+
 //*************************************************************************************
 //
 //*************************************************************************************
@@ -183,18 +196,20 @@ void CFragmentCache::InsertFragment( CFragment * p_fragment )
 
 	mCacheCoverage.ExtendCoverage( fragment_address, p_fragment->GetInputLength() );
 
-	SFragmentEntry				entry( fragment_address, nullptr );
-	FragmentVec::iterator		it( std::lower_bound( mFragments.begin(), mFragments.end(), entry ) );
 	#ifdef DAEDALUS_ENABLE_ASSERTS
-	DAEDALUS_ASSERT( it == mFragments.end() || it->Address != fragment_address, "A fragment with this address already exists" );
+	DAEDALUS_ASSERT( FindFragment( fragment_address ) == nullptr, "A fragment with this address already exists" );
 	#endif
-	entry.Fragment = p_fragment;
-	mFragments.insert( it, entry );
+	mFragments.push_back( SFragmentEntry( fragment_address, p_fragment ) );
+	if( mFragments.size() - mSortedCount > kMaxUnsorted )	SortFragments();
 
 	// Update the hash table (it stores failed lookups now, so we need to be sure to purge any stale entries in there
 	u32 ix {MakeHashIdx( fragment_address )};
 	mpCacheHashTable[ix].addr = fragment_address;
 	mpCacheHashTable[ix].ptr = reinterpret_cast< uintptr_t >( p_fragment );
+	if( mCachedFragmentAddress == fragment_address )
+	{
+		mpCachedFragment = p_fragment;
+	}
 
 	// Process any jumps for this before inserting new ones
 	JumpMap::iterator	jump_it( mJumpMap.find( fragment_address ) );
@@ -242,13 +257,12 @@ void CFragmentCache::InsertFragment( CFragment * p_fragment )
 		}
 	}
 
-	// Free memoire
-	p_fragment->DiscardPatchList();
+	// The patch list is kept: ParkAll() and Unpark() need it to link the fragment again
 
 	// For simulation only
 	p_fragment->SetCache( this );
 
-	// Update memory usage etc after discarding patch list
+	AddMapped( p_fragment );
 	mMemoryUsage += p_fragment->GetMemoryUsage();
 	mInputLength += p_fragment->GetInputLength();
 	mOutputLength += p_fragment->GetOutputLength();
@@ -284,13 +298,23 @@ void CFragmentCache::Clear()
 		delete it->Fragment;
 	}
 
+	for( const SFragmentEntry & entry : mParked )
+	{
+		delete entry.Fragment;
+	}
+	mParked.clear();
+	mParkedCount = 0;
+	mMappedPages.clear();
+
 	mFragments.erase( mFragments.begin(), mFragments.end() );
+	mSortedCount = 0;
 	mMemoryUsage = 0;
 	mInputLength = 0;
 	mOutputLength = 0;
 	mCachedFragmentAddress = 0;
 	mpCachedFragment = nullptr;
 	std::memset( mpCacheHashTable.data(), 0, mpCacheHashTable.size() * sizeof(mpCacheHashTable[0]));
+	IndirectExitMap_ForgetTargets();
 	mJumpMap.clear();
 	mLinkedJumps.clear();
 
@@ -320,6 +344,363 @@ void CFragmentCache::LinkJump( u32 target_address, CJumpLocation jump, CCodeLabe
 	}
 }
 
+//*************************************************************************************
+//	Only reads, so it can be called while a fragment is running
+//*************************************************************************************
+bool CFragmentCache::SampleIsStale() const
+{
+	// The fragments are sorted by address, so an overwritten block of code with 64 or more of them is found at once,
+	// a smaller one after a few calls. Some games call this many times per frame (War Gods), so it has to be cheap.
+	static const u32	kStep = 64;
+	static u32			offset = 0;
+
+	offset = ( offset + 27 ) % kStep;
+	for( u32 i = offset; i < mFragments.size(); i += kStep )
+	{
+		const CFragment *	p_fragment( mFragments[i].Fragment );
+		if( p_fragment->CanCheckSource() && !p_fragment->StartUnchanged() )	return true;
+	}
+	return false;
+}
+
+//*************************************************************************************
+//	Called at a safe point (no fragment executing, no trace being recorded)
+//*************************************************************************************
+bool CFragmentCache::ParkAll()
+{
+	SortFragments();
+	u32	checkable = 0;
+	u32	patches = 0;
+	for( const SFragmentEntry & entry : mFragments )
+	{
+		if( entry.Fragment->IsPatch() )				++patches;
+		else if( entry.Fragment->CanCheckSource() )	++checkable;
+	}
+	// Mostly code that can't be compared: a full flush also frees its memory
+	if( ( checkable + mParkedCount ) * 2 < GetTotalSize() - patches )
+	{
+		return false;
+	}
+
+	// Undo every jump from one fragment straight into another
+	for( const auto & target : mLinkedJumps )
+	{
+		for( const SLinkedJump & linked : target.second )
+		{
+			RestoreJumpOpAndFlush( linked.Jump, linked.OriginalOp );
+		}
+	}
+	mLinkedJumps.clear();
+	mJumpMap.clear();
+
+	// Merge with what is still parked from last time. Both lists are sorted.
+	FragmentVec	active;
+	active.swap( mFragments );
+	mSortedCount = 0;
+	mFragments.reserve( active.capacity() );
+	FragmentVec	parked;
+	parked.reserve( checkable + mParkedCount );
+	std::vector< CFragment * >	os_patches;
+	os_patches.reserve( patches );
+
+	FragmentVec::const_iterator	old_it( mParked.begin() );
+	for( const SFragmentEntry & entry : active )
+	{
+		if( entry.Fragment->IsPatch() )
+		{
+			os_patches.push_back( entry.Fragment );
+			continue;
+		}
+		if( !entry.Fragment->CanCheckSource() )
+		{
+			delete entry.Fragment;
+			continue;
+		}
+		for( ; old_it != mParked.end() && old_it->Address <= entry.Address; ++old_it )
+		{
+			if( old_it->Fragment == nullptr )				continue;
+			if( old_it->Address == entry.Address && !entry.Fragment->IsMapped() )
+				delete old_it->Fragment;		// Replaced by a newer one. Of mapped code keep all: overlays take turns
+			else											parked.push_back( *old_it );
+		}
+		parked.push_back( entry );
+	}
+	for( ; old_it != mParked.end(); ++old_it )
+	{
+		if( old_it->Fragment != nullptr )	parked.push_back( *old_it );
+	}
+	mParked.swap( parked );
+	mParkedCount = mParked.size();
+	mMappedPages.clear();
+
+	mMemoryUsage = 0;
+	mInputLength = 0;
+	mOutputLength = 0;
+	mCachedFragmentAddress = 0;
+	mpCachedFragment = nullptr;
+	std::memset( mpCacheHashTable.data(), 0, mpCacheHashTable.size() * sizeof(mpCacheHashTable[0]));
+	IndirectExitMap_ForgetTargets();
+	mCacheCoverage.Reset();
+
+	// These don't depend on the N64 code: a full flush puts them back unconditionally as well
+	for( CFragment * p_patch : os_patches )
+	{
+		InsertFragment( p_patch );
+	}
+	return true;
+}
+
+//*************************************************************************************
+//	Called at a safe point, when there is no active fragment for this address
+//*************************************************************************************
+CFragment * CFragmentCache::Unpark( u32 address )
+{
+	FragmentVec::iterator	it( std::lower_bound( mParked.begin(), mParked.end(), SFragmentEntry( address, nullptr ) ) );
+	if( it == mParked.end() || it->Address != address )
+	{
+		return nullptr;
+	}
+
+	BENCH_SCOPE( BENCH_COMPILE );
+	CFragment *	p_found( nullptr );
+	for( ; it != mParked.end() && it->Address == address && p_found == nullptr; ++it )
+	{
+		CFragment *	p_fragment( it->Fragment );
+		if( p_fragment == nullptr )	continue;
+		if( p_fragment->SourceUnchanged() )
+		{
+			p_found = p_fragment;
+		}
+		else
+		{
+			gBenchParkedStale++;
+			if( p_fragment->IsMapped() )	continue;		// Its overlay may come back
+			delete p_fragment;		// Its code stays in the code buffer (dead) until the next full flush
+		}
+		it->Fragment = nullptr;
+		--mParkedCount;
+	}
+	if( mParkedCount == 0 )
+	{
+		mParked.clear();
+	}
+	if( p_found != nullptr )
+	{
+		gBenchParkedReused++;
+		InsertFragment( p_found );
+	}
+	return p_found;
+}
+
+//	The jumps into this fragment go back to the exit stubs, and are linked again when there is code for its address
+void CFragmentCache::UnlinkJumpsTo( u32 address )
+{
+	LinkedJumpMap::iterator	it( mLinkedJumps.find( address ) );
+	if( it == mLinkedJumps.end() )	return;
+
+	JumpList &	pending( mJumpMap[ address ] );
+	for( const SLinkedJump & linked : it->second )
+	{
+		RestoreJumpOpAndFlush( linked.Jump, linked.OriginalOp );
+		pending.push_back( linked.Jump );
+	}
+	mLinkedJumps.erase( it );
+}
+
+//	InsertFragment() links or registers all of them again
+void CFragmentCache::UnlinkJumpsFrom( const CFragment * p_fragment )
+{
+	for( const SFragmentPatchDetails & patch : p_fragment->GetPatchList() )
+	{
+		LinkedJumpMap::iterator	linked_it( mLinkedJumps.find( patch.Address ) );
+		if( linked_it != mLinkedJumps.end() )
+		{
+			auto &	jumps( linked_it->second );
+			for( auto it = jumps.begin(); it != jumps.end(); )
+			{
+				if( it->Jump.GetTargetU8P() == patch.Jump.GetTargetU8P() )
+				{
+					RestoreJumpOpAndFlush( it->Jump, it->OriginalOp );
+					it = jumps.erase( it );
+				}
+				else ++it;
+			}
+			if( jumps.empty() )	mLinkedJumps.erase( linked_it );
+		}
+		JumpMap::iterator	pending_it( mJumpMap.find( patch.Address ) );
+		if( pending_it != mJumpMap.end() )
+		{
+			JumpList &	jumps( pending_it->second );
+			for( JumpList::iterator it = jumps.begin(); it != jumps.end(); )
+			{
+				if( it->GetTargetU8P() == patch.Jump.GetTargetU8P() )	it = jumps.erase( it );
+				else													++it;
+			}
+			if( jumps.empty() )	mJumpMap.erase( pending_it );
+		}
+	}
+}
+
+//*************************************************************************************
+//	Called at a safe point. Goemon's Great Adventure changes its overlay several times per frame: everything
+//	that didn't change stays linked.
+//*************************************************************************************
+std::vector< u32 > CFragmentCache::ParkStaleMappedCode( u32 start, u32 end )
+{
+	std::vector< u32 >	addresses;
+	VisitMapped( start, end, [&]( const CFragment * p_fragment )
+	{
+		if( p_fragment->HasMappedCode( start, end, true ) )	addresses.push_back( p_fragment->GetEntryAddress() );
+		return false;
+	} );
+	if( addresses.empty() )	return addresses;
+	std::sort( addresses.begin(), addresses.end() );
+	addresses.erase( std::unique( addresses.begin(), addresses.end() ), addresses.end() );		// Code on two pages
+	ParkAddresses( addresses );
+	return addresses;
+}
+
+//*************************************************************************************
+//	Called at a safe point. Banjo-Tooie clears cache lines several times per second and nearly nothing changes:
+//	setting everything aside, comparing it and linking it again took half of its time.
+//*************************************************************************************
+u32 CFragmentCache::ParkRange( u32 address, u32 length )
+{
+	const u32	lo( address & 0x1FFFFFFF );
+	const u32	hi( lo + length );
+	SortFragments();
+	std::vector< u32 >	addresses;
+	for( const SFragmentEntry & entry : mFragments )
+	{
+		const CFragment *	p_fragment( entry.Fragment );
+		const u32	frag_lo( p_fragment->GetMinAddress() & 0x1FFFFFFF );
+		if( frag_lo < hi && frag_lo + ( p_fragment->GetMaxAddress() - p_fragment->GetMinAddress() ) > lo && !p_fragment->IsPatch() )
+			addresses.push_back( entry.Address );
+	}
+	if( !addresses.empty() )	ParkAddresses( addresses );
+	return addresses.size();
+}
+
+void CFragmentCache::ParkAddresses( const std::vector< u32 > & addresses )
+{
+	SortFragments();
+	FragmentVec	stale;
+	stale.reserve( addresses.size() );
+	FragmentVec::iterator	out( mFragments.begin() );
+	std::vector< u32 >::const_iterator	next( addresses.begin() );
+	for( const SFragmentEntry & entry : mFragments )
+	{
+		if( next != addresses.end() && entry.Address == *next )
+		{
+			stale.push_back( entry );
+			++next;
+		}
+		else
+		{
+			*out++ = entry;
+		}
+	}
+	mFragments.erase( out, mFragments.end() );
+	mSortedCount = mFragments.size();
+
+	for( const SFragmentEntry & entry : stale )
+	{
+		const CFragment *	p_fragment( entry.Fragment );
+		UnlinkJumpsFrom( p_fragment );		// First: one of them may go to the fragment itself
+		UnlinkJumpsTo( entry.Address );
+
+		const u32	ix( MakeHashIdx( entry.Address ) );
+		if( mpCacheHashTable[ix].addr == entry.Address )
+		{
+			mpCacheHashTable[ix].addr = 0;
+			mpCacheHashTable[ix].ptr = 0;
+		}
+		RemoveMapped( p_fragment );
+		mMemoryUsage -= std::min( mMemoryUsage, p_fragment->GetMemoryUsage() );
+		mInputLength -= std::min( mInputLength, p_fragment->GetInputLength() );
+		mOutputLength -= std::min( mOutputLength, p_fragment->GetOutputLength() );
+	}
+	mCachedFragmentAddress = 0;
+	mpCachedFragment = nullptr;
+	IndirectExitMap_ForgetTargets();
+
+	// Code that can't be compared can't be put back either
+	stale.erase( std::remove_if( stale.begin(), stale.end(), []( const SFragmentEntry & entry )
+	{
+		if( entry.Fragment->CanCheckSource() )	return false;
+		delete entry.Fragment;
+		return true;
+	} ), stale.end() );
+
+	// Leave out the places of those that were taken out again
+	FragmentVec	parked;
+	parked.reserve( mParkedCount + stale.size() );
+	FragmentVec::const_iterator	new_it( stale.begin() );
+	for( const SFragmentEntry & entry : mParked )
+	{
+		if( entry.Fragment == nullptr )	continue;
+		for( ; new_it != stale.end() && new_it->Address <= entry.Address; ++new_it )	parked.push_back( *new_it );
+		parked.push_back( entry );
+	}
+	parked.insert( parked.end(), new_it, stale.cend() );
+	mParked.swap( parked );
+	mParkedCount = mParked.size();
+}
+
+void CFragmentCache::AddMapped( const CFragment * p_fragment )
+{
+	std::vector< u32 >	pages;
+	p_fragment->GetMappedPages( pages );
+	for( u32 page : pages )	mMappedPages[ page ].push_back( p_fragment );
+}
+
+void CFragmentCache::RemoveMapped( const CFragment * p_fragment )
+{
+	std::vector< u32 >	pages;
+	p_fragment->GetMappedPages( pages );
+	for( u32 page : pages )
+	{
+		MappedPageMap::iterator	it( mMappedPages.find( page ) );
+		if( it == mMappedPages.end() )	continue;
+		std::vector< const CFragment * > &	fragments( it->second );
+		fragments.erase( std::remove( fragments.begin(), fragments.end(), p_fragment ), fragments.end() );
+		if( fragments.empty() )	mMappedPages.erase( it );
+	}
+}
+
+template< typename Visitor > bool CFragmentCache::VisitMapped( u32 start, u32 end, Visitor visitor ) const
+{
+	if( mMappedPages.empty() || end <= start )	return false;
+	const u32	first( start >> 12 );
+	const u32	last( ( end - 1 ) >> 12 );
+	if( last - first >= mMappedPages.size() )		// Large range: look through the pages with code instead
+	{
+		for( const auto & page : mMappedPages )
+		{
+			if( page.first < first || page.first > last )	continue;
+			for( const CFragment * p_fragment : page.second )	if( visitor( p_fragment ) )	return true;
+		}
+		return false;
+	}
+	for( u32 page = first; page <= last; ++page )
+	{
+		const MappedPageMap::const_iterator	it( mMappedPages.find( page ) );
+		if( it == mMappedPages.end() )	continue;
+		for( const CFragment * p_fragment : it->second )	if( visitor( p_fragment ) )	return true;
+	}
+	return false;
+}
+
+bool CFragmentCache::HasMappedCode( u32 start, u32 end ) const
+{
+	return VisitMapped( start, end, [&]( const CFragment * p_fragment ) { return p_fragment->HasMappedCode( start, end, false ); } );
+}
+
+bool CFragmentCache::HasStaleMappedCode( u32 start, u32 end ) const
+{
+	return VisitMapped( start, end, [&]( const CFragment * p_fragment ) { return p_fragment->HasMappedCode( start, end, true ); } );
+}
+
 bool CFragmentCache::IsCodeBufferNearlyFull() const
 {
 	return mpCodeBufferManager != nullptr && mpCodeBufferManager->IsNearlyFull();
@@ -335,6 +716,7 @@ u32 CFragmentCache::InvalidateRange( u32 address, u32 length )
 	const u32 lo = address & 0x1FFFFFFF;
 	const u32 hi = lo + length;
 
+	SortFragments();
 	u32 removed = 0;
 	for( FragmentVec::iterator it = mFragments.begin(); it != mFragments.end(); )
 	{
@@ -371,6 +753,7 @@ u32 CFragmentCache::InvalidateRange( u32 address, u32 length )
 			mLinkedJumps.erase( linked_it );
 		}
 
+		RemoveMapped( p_fragment );
 		mMemoryUsage -= std::min( mMemoryUsage, p_fragment->GetMemoryUsage() );
 		mInputLength -= std::min( mInputLength, p_fragment->GetInputLength() );
 		mOutputLength -= std::min( mOutputLength, p_fragment->GetOutputLength() );
@@ -378,11 +761,13 @@ u32 CFragmentCache::InvalidateRange( u32 address, u32 length )
 		// Its code stays in the code buffer (dead) until the next full flush.
 		delete p_fragment;
 		it = mFragments.erase( it );
+		--mSortedCount;
 		++removed;
 	}
 
 	if( removed > 0 )
 	{
+		IndirectExitMap_ForgetTargets();
 		mCachedFragmentAddress = 0;
 		mpCachedFragment = nullptr;
 	}

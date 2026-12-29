@@ -1,0 +1,28 @@
+# PSP64 automatic test. With this file next to EBOOT.PBP the app plays these games by itself, then exits.
+# id: ROM header bytes 0x3B-0x3E (game and region). from/to: measured stretch in VIs since power-on (60 = 1 second).
+# audio: off, async or sync. speedlimit=1 holds games at 100%. limit: real seconds before giving up.
+# Changing anything here makes the results incomparable with older ones.
+
+[Super Mario 64]
+id=NSME
+input=scripts/mario64.txt
+audio=off
+from=4200
+to=7500
+limit=600
+
+[Mario Kart 64]
+id=NKTE
+input=scripts/mariokart.txt
+audio=off
+from=2100
+to=5100
+limit=600
+
+[Majora's Mask]
+id=NZSE
+input=scripts/majora.txt
+audio=off
+from=12000
+to=18000
+limit=1200

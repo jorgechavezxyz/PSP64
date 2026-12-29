@@ -54,54 +54,86 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "SysPSP/PRX/MediaEngine/me.h"
 #include "SysPSP/Utility/ModulePSP.h"
 
-bool gLoadedMediaEnginePRX {false};
+EMediaEngineState gMediaEngineState {MES_NOT_STARTED};
+const char * gMediaEngineError {""};
+
+static bool MediaEngineFailed( const char * reason )
+{
+	gMediaEngineState = MES_FAILED;
+	gMediaEngineError = reason;
+	return false;
+}
 
 volatile me_struct *mei;
 
+// Runs on the Media Engine: the probe task and the audio task.
+static int MEProbeTask(int param) { return param + 1; }
+static int MEAudioTask(int) { Audio_Ucode(); return 0; }
+
+// The ME may not run at all (PPSSPP does not emulate it; a failed reset). Give it 100ms to
+// run a trivial task, otherwise audio stays on the main CPU.
+static bool ProbeMediaEngine()
+{
+	sceKernelDcacheWritebackInvalidateAll();
+	if (BeginME(mei, (int)&MEProbeTask, 41, -1, NULL, -1, NULL) < 0)
+		return false;
+	for (int i = 0; i < 100 && !CheckME(mei); ++i)
+		sceKernelDelayThread(1000);
+	return CheckME(mei) && mei->result == 42;
+}
+
+#ifdef DAEDALUS_AUTOLOAD
+// Test harness: number of audio tasks the Media Engine ran (logged by main.cpp)
+u32 gAutoloadMETasks = 0;
+#endif
+
+// Returns true if the Media Engine is running. A failed start is not retried.
 bool InitialiseMediaEngine()
 {
-	if ( gLoadedMediaEnginePRX == false)
+	if ( gMediaEngineState == MES_NOT_STARTED )
 	{
-		if( CModule::Load("Plugins/mediaengine.prx") < 0 )	return false;
+		if( CModule::Load("Plugins/mediaengine.prx") < 0 )
+			return MediaEngineFailed( "mediaengine.prx not loaded" );
 
 		mei = (volatile struct me_struct *)malloc_64(sizeof(struct me_struct));
+		if( mei == nullptr )
+			return MediaEngineFailed( "out of memory" );
 		mei = (volatile struct me_struct *)(make_uncached_ptr(mei));
 		sceKernelDcacheWritebackInvalidateAll();
 
-		if (InitME(mei) == 0)
+		if (!AudioME_SectionIsolated())
 		{
-			gLoadedMediaEnginePRX = true;
+			printf("Audio state not cache-line isolated: Media Engine not used\n");
+			return MediaEngineFailed( "bad build" );
+		}
+		if (InitME(mei) == 0 && ProbeMediaEngine())
+		{
+			gMediaEngineState = MES_RUNNING;
 			return true;
 		}
-		else
-		{
-			#ifdef DAEDALUS_DEBUG_CONSOLE
-			printf(" Couldn't initialize MediaEngine Instance\n");
-			#endif
-			return false;
-		}
+		// The ME did not run the probe task: leave it in reset, audio stays on the main CPU.
+		KillME(mei);
+		#ifdef DAEDALUS_DEBUG_CONSOLE
+		printf(" Couldn't initialize MediaEngine Instance\n");
+		#endif
+		return MediaEngineFailed( "no answer" );
 	}
-	else
-	{
-		printf("Media Engine already Initialised\n");
-		return true;
-	}
+	return gMediaEngineState == MES_RUNNING;
 }
 
 #endif
 
-#define RSP_AUDIO_INTR_CYCLES     1
-extern u32 gSoundSync;
-
 static const u32	kOutputFrequency = 44100;
-static const u32	MAX_OUTPUT_FREQUENCY = kOutputFrequency * 4;
 
 
 static bool audio_open = false;
 
 
-// Large kAudioBufferSize creates huge delay on sound //Corn
-static const u32	kAudioBufferSize = 1024 * 2; // OSX uses a circular buffer length, 1024 * 1024
+// Room for whole blocks from the game (32KB of memory)
+static const u32	kAudioBufferSize = 1024 * 8;
+// Most samples waiting to be played, 70ms. It is the sound delay, and the longest frame that
+// leaves no gap: pspaudiolib takes 1024 at a time, so 2048 was too few.
+static const u32	kAudioQueueLimit = 1024 * 3;
 
 
 class AudioPluginPSP : public CAudioPlugin
@@ -117,6 +149,8 @@ public:
 	virtual void			LenChanged();
 	virtual u32				ReadLength() {return 0;}
 	virtual EProcessResult	ProcessAList();
+	virtual bool			IsTaskRunning();
+	virtual void			FinishTask();
 
 	//virtual void SetFrequency(u32 frequency);
 	virtual void AddBuffer( u8 * start, u32 length);
@@ -130,6 +164,9 @@ public:
 
 private:
 	CAudioBuffer * mAudioBuffer;
+	bool mTaskOnME = false;
+	bool mAudioInitialised = false;
+	u32 mTaskStartUs = 0;
 	bool mKeepRunning;
 	bool mExitAudioThread;
 	u32 mFrequency;
@@ -165,21 +202,20 @@ AudioPluginPSP::AudioPluginPSP()
 	// Allocate audio buffer with malloc_64 to avoid cached/uncached aliasing
 	void * mem = malloc_64( sizeof( CAudioBuffer ) );
 	mAudioBuffer = new( mem ) CAudioBuffer( kAudioBufferSize );
+	mAudioBuffer->SetQueueLimit( kAudioQueueLimit );
   mAudioBufferUncached = (CAudioBuffer*)make_uncached_ptr(mem);
 	// Ideally we could just invalidate this range?
-	dcache_wbinv_range_unaligned( mAudioBuffer, mAudioBuffer+sizeof( CAudioBuffer ) );
+	dcache_wbinv_range_unaligned( mAudioBuffer, mAudioBuffer + 1 );
 
-	#ifdef DAEDALUS_PSP_USE_ME
-	InitialiseMediaEngine();
-	#endif
+	// The Media Engine is started by the first asynchronous audio task (ProcessAList), so
+	// starting a game with audio off or synchronous never touches it.
 }
 
 AudioPluginPSP::~AudioPluginPSP( )
 {
 	mAudioBuffer->~CAudioBuffer();
   free(mAudioBuffer);
-  sceKernelDeleteSema(mSemaphore);
-  pspAudioEnd();
+	// The semaphore and pspaudiolib were already released by StopEmulation
 }
 
 bool		AudioPluginPSP::StartEmulation()
@@ -190,12 +226,23 @@ bool		AudioPluginPSP::StartEmulation()
 
 void	AudioPluginPSP::StopEmulation()
 {
+    FinishTask();
     Audio_Reset();
   	StopAudio();
-    sceKernelDeleteSema(mSemaphore);
-    pspAudioEndPre();
-    sceKernelDelayThread(100000);
-    pspAudioEnd();
+	// End the audio threads first: they use the buffer and the semaphore. pspaudiolib is only
+	// running if the game played sound (ending it otherwise acts on threads that don't exist).
+	if( mAudioInitialised )
+	{
+		pspAudioEndPre();
+		sceKernelDelayThread(100000);
+		pspAudioEnd();
+		mAudioInitialised = false;
+	}
+	if( mSemaphore >= 0 )
+	{
+		sceKernelDeleteSema(mSemaphore);
+		mSemaphore = -1;
+	}
 
 
 }
@@ -204,7 +251,8 @@ void	AudioPluginPSP::DacrateChanged( int system_type )
 {
 u32 clock = (system_type == ST_NTSC) ? VI_NTSC_CLOCK : VI_PAL_CLOCK;
 u32 dacrate = Memory_AI_GetRegister(AI_DACRATE_REG);
-u32 frequency = clock / (dacrate + 1);
+// 14-bit register; the mask also keeps a garbage value from dividing by zero (a trap on the PSP)
+u32 frequency = clock / ((dacrate & 0x3FFF) + 1);
 
 #ifdef DAEDALUS_DEBUG_CONSOLE
 DBGConsole_Msg(0, "Audio frequency: %d", frequency);
@@ -217,10 +265,11 @@ void	AudioPluginPSP::LenChanged()
 {
 	if( gAudioPluginEnabled > APM_DISABLED )
 	{
-		u32 address = Memory_AI_GetRegister(AI_DRAM_ADDR_REG) & 0xFFFFFF;
-		u32	length = Memory_AI_GetRegister(AI_LEN_REG);
+		u32 address = Memory_AI_GetRegister(AI_DRAM_ADDR_REG) & 0xFFFFF8;
+		u32	length = Memory_AI_GetRegister(AI_LEN_REG) & 0x3FFF8;	// 18 bits, whole doublewords
 
-		AddBuffer( g_pu8RamBase + address, length );
+		if( address < gRamSize && length <= gRamSize - address )
+			AddBuffer( g_pu8RamBase + address, length );
 	}
 	else
 	{
@@ -228,6 +277,39 @@ void	AudioPluginPSP::LenChanged()
 	}
 }
 
+
+#ifdef DAEDALUS_PSP_USE_ME
+// An audio task normally takes a few ms. If the ME has not finished after this long it has
+// hung (it has no exception handler): stop using it, audio carries on on the main CPU.
+static const u32 kMETaskTimeoutUs = 500 * 1000;
+#endif
+
+bool AudioPluginPSP::IsTaskRunning()
+{
+#ifdef DAEDALUS_PSP_USE_ME
+	if (!mTaskOnME || CheckME(mei))
+		return false;
+	if (sceKernelGetSystemTimeLow() - mTaskStartUs < kMETaskTimeoutUs)
+		return true;
+	KillME(mei);
+	return MediaEngineFailed( "stopped responding" );
+#else
+	return false;
+#endif
+}
+
+void AudioPluginPSP::FinishTask()
+{
+#ifdef DAEDALUS_PSP_USE_ME
+	if (!mTaskOnME)
+		return;
+	while (IsTaskRunning())
+		;
+	mTaskOnME = false;
+	// The ME wrote RDRAM uncached and wrote its cache back: drop stale lines here.
+	sceKernelDcacheWritebackInvalidateAll();
+#endif
+}
 
 EProcessResult	AudioPluginPSP::ProcessAList()
 {
@@ -241,24 +323,35 @@ EProcessResult	AudioPluginPSP::ProcessAList()
 			result = PR_COMPLETED;
 			break;
 		case APM_ENABLED_ASYNC:
-			{
 #ifdef DAEDALUS_PSP_USE_ME
-				sceKernelDcacheWritebackInvalidateAll();
-				if(BeginME( mei, (int)&Audio_Ucode, (int)NULL, -1, NULL, -1, NULL) < 0){
-						Audio_Ucode();
-						result = PR_COMPLETED;
-						break;
-				}
-#else
-				DAEDALUS_ERROR("Async audio is unimplemented");
-				Audio_Ucode();
-				result = PR_COMPLETED;
-				break;
+			if (InitialiseMediaEngine())
+			{
+				// Run the task on the Media Engine; the RSP reports it done once the ME has
+				// finished (RSP_HLE_SPEvent -> IsTaskRunning/FinishTask), like the real RSP
+				// running alongside the CPU. The ME reads and writes RDRAM uncached, its own
+				// state lives in the audiome section (HLEAudio/AudioMEShared.h).
+				if (mTaskOnME)
+					FinishTask();		// shouldn't happen: the RSP was restarted while busy
+				gAudioRdram = (u8 *)make_uncached_ptr(g_pu8RamBase);
+				sceKernelDcacheWritebackAll();	// alist, samples and audio state for the ME
+				if (BeginME(mei, (int)&MEAudioTask, 0, -1, NULL, -1, NULL) == 0)
+				{
+#ifdef DAEDALUS_AUTOLOAD
+					++gAutoloadMETasks;
 #endif
+					mTaskOnME = true;
+					mTaskStartUs = sceKernelGetSystemTimeLow();
+					result = PR_STARTED;
+					break;
+				}
 			}
+#endif
+			gAudioRdram = g_pu8RamBase;
+			Audio_Ucode();
 			result = PR_COMPLETED;
 			break;
 		case APM_ENABLED_SYNC:
+			gAudioRdram = g_pu8RamBase;
 			Audio_Ucode();
 			result = PR_COMPLETED;
 			break;
@@ -286,51 +379,54 @@ void AudioPluginPSP::StartAudio()
 	ac = this;
 
 
-pspAudioInit();
-pspAudioSetChannelCallback( 0, audioCallback, this );
+	if( !mAudioInitialised )
+	{
+		if( pspAudioInit() < 0 )
+		{
+			// No free audio channel or thread: carry on without sound
+			mKeepRunning = false;
+			return;
+		}
+		mAudioInitialised = true;
+	}
+	pspAudioSetChannelCallback( 0, audioCallback, this );
 
 	// Everything OK
 	audio_open = true;
 }
 
+#ifdef DAEDALUS_AUTOLOAD
+// Test harness: hash of every AI buffer the game plays (logged by main.cpp)
+u32 gAutoloadAIHash = 2166136261u;
+u32 gAutoloadAIBytes = 0;
+u32 gAutoloadAudioGaps[3] = {};	// gaps, samples of silence in them, ms slept on a full queue
+#endif
+
 void AudioPluginPSP::AddBuffer( u8 *start, u32 length )
 {
 	if (length == 0)
 		return;
+#ifdef DAEDALUS_AUTOLOAD
+	for (u32 i = 0; i < length; ++i)
+		gAutoloadAIHash = (gAutoloadAIHash ^ start[i]) * 16777619u;
+	gAutoloadAIBytes += length;
+#endif
 
 	if (!mKeepRunning)
 		StartAudio();
+	// Nothing drains the buffer if pspaudiolib could not start: filling it would spin forever
+	if (!mKeepRunning)
+		return;
 
 	u32 num_samples = length / sizeof( Sample );
 
-	switch( gAudioPluginEnabled )
-	{
-	case APM_DISABLED:
-		break;
-
-	case APM_ENABLED_ASYNC:
-		{
-
-			mAudioBufferUncached->AddSamples( reinterpret_cast< const Sample * >( start ), num_samples, mFrequency, kOutputFrequency );
-		
-		}
-		break;
-
-	case APM_ENABLED_SYNC:
-		{
-			mAudioBufferUncached->AddSamples( reinterpret_cast< const Sample * >( start ), num_samples, mFrequency, kOutputFrequency );
-		}
-		break;
-	}
-
-	/*
-	u32 remaining_samples = mAudioBuffer.GetNumBufferedSamples();
-	mBufferLenMs = (1000 * remaining_samples) / kOutputFrequency);
-	float ms = (float) num_samples * 1000.f / (float)mFrequency;
-	#ifdef DAEDALUS_DEBUG_CONSOLE
-	DPF_AUDIO("Queuing %d samples @%dHz - %.2fms - bufferlen now %d\n", num_samples, mFrequency, ms, mBufferLenMs);
-	#endif
-	*/
+	mAudioBufferUncached->SetRateMatch( gAudioRateMatch );
+	mAudioBufferUncached->AddSamples( reinterpret_cast< const Sample * >( start ), num_samples, mFrequency, kOutputFrequency );
+#ifdef DAEDALUS_AUTOLOAD
+	gAutoloadAudioGaps[0] = mAudioBufferUncached->mGaps;
+	gAutoloadAudioGaps[1] = mAudioBufferUncached->mGapSamples;
+	gAutoloadAudioGaps[2] = mAudioBufferUncached->mSleptMs;
+#endif
 }
 
 void AudioPluginPSP::StopAudio()

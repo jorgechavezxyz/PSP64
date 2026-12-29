@@ -34,10 +34,26 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <filesystem>
 
 
+static std::string LowerExtension( const std::filesystem::path & filename )
+{
+	std::string ext = filename.extension().string();
+	for( char & ch : ext )
+		if( ch >= 'A' && ch <= 'Z' ) ch += 'a' - 'A';
+	return ext;
+}
+
+bool ROM_HasValidExtension( const std::filesystem::path & filename )
+{
+	const std::string ext = LowerExtension( filename );
+	for( const auto & valid : valid_extensions )
+		if( ext == valid.string() ) return true;
+	return false;
+}
+
 std::shared_ptr<ROMFile> ROMFile::Create( const std::filesystem::path& filename )
 {
 
-	if (filename.extension() == ".zip")
+	if (LowerExtension( filename ) == ".zip")
 	{
 #ifdef DAEDALUS_COMPRESSED_ROM_SUPPORT
 		return std::make_unique<ROMFileCompressed>( filename.c_str() );

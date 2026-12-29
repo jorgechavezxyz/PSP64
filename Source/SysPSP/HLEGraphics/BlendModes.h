@@ -40,4 +40,9 @@ bool					IsInexactDefault( OverrideBlendModeFn Fn );
 OverrideBlendModeFn		LookupOverrideBlendModeInexact( u64 mux );
 OverrideBlendModeFn		LookupOverrideBlendModeForced( u64 mux );
 
+// Two-cycle combiners whose picture is in the second texture: (Texel0 * Texel1) blended with Texel1.
+// Texel0 in the second cycle is the second texture on the N64.
+constexpr u64 kMuxDetailOnTexture1 = 0x00115407f1ffca7eULL;
+inline bool				IsTexture1Blend( u64 mux )	{ return mux == kMuxDetailOnTexture1; }
+
 #endif // SYSPSP_HLEGRAPHICS_BLENDMODES_H_

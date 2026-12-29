@@ -293,7 +293,7 @@ void IRomDB::AddRomDirectory(const std::filesystem::path& directory)
 		if (entry.is_regular_file())
 		{
 			const std::filesystem::path rom_filename = entry.path().filename();
-			if (std::find(valid_extensions.begin(), valid_extensions.end(), rom_filename.extension()) != valid_extensions.end())
+			if (ROM_HasValidExtension(rom_filename))
 			{
 				std::filesystem::path rompath = romdir / rom_filename;
 				AddRomFile(rompath);

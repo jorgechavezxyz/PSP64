@@ -78,28 +78,32 @@ void	IAboutComponent::Update( float elapsed_time [[maybe_unused]], const glm::ve
 
 void	IAboutComponent::Render()
 {
-	const s32 line_height = mpContext->GetFontHeight() + 3 * multipler;
-	s32 y = UITheme::kContentTop + 30 * multipler;
+	auto centred = [this]( s32 y, const std::string & text, c32 colour )
+	{
+		const s32 w = s32( mpContext->GetTextWidth( text.c_str() ) * UITheme::kSmallScale );
+		mpContext->DrawTextScale( ( SCREEN_WIDTH - w ) / 2, y, UITheme::kSmallScale, text, colour );
+	};
 
+	s32 y = UITheme::kContentTop + 26 * multipler;
 	mpContext->SetFontStyle( CUIContext::FS_HEADING );
 	mpContext->DrawTextAlign( 0, SCREEN_WIDTH, AT_CENTRE, y, DAEDALUS_VERSION_TEXT, UITheme::TextSelected() );
-	y += mpContext->GetFontHeight();
 	mpContext->SetFontStyle( CUIContext::FS_REGULAR );
 
-	mpContext->DrawRect( SCREEN_WIDTH / 2 - 30 * multipler, y - 4 * multipler, 60 * multipler, 2 * multipler, UITheme::Accent() );
-	y += line_height;
-
-	static const std::string date = DATE_TEXT + __DATE__;
-	mpContext->DrawTextAlign( 0, SCREEN_WIDTH, AT_CENTRE, y, date, UITheme::TextDim() );
-	y += line_height + 6 * multipler;
+	const s32 line_height = 14 * multipler;
+	y += 16 * multipler;
+	static const std::string build = DAEDALUS_BUILD_TEXT + __DATE__;
+	centred( y, build, UITheme::TextDim() );
+	y += 10 * multipler;
+	mpContext->DrawRect( SCREEN_WIDTH / 2 - 30 * multipler, y, 60 * multipler, 2 * multipler, UITheme::Accent() );
+	y += 18 * multipler;
 
 	for( const auto& str : INFO_TEXT )
 	{
-		if( str[ 0 ] != '\0' )
-			mpContext->DrawTextAlign( 0, SCREEN_WIDTH, AT_CENTRE, y, str, UITheme::Text() );
+		centred( y, str, UITheme::Text() );
 		y += line_height;
 	}
 
-	mpContext->DrawTextAlign( 0, SCREEN_WIDTH, AT_CENTRE, y, URL_TEXT_1, UITheme::Accent() );	y += line_height;
-	mpContext->DrawTextAlign( 0, SCREEN_WIDTH, AT_CENTRE, y, URL_TEXT_2, UITheme::Accent() );
+	y += 8 * multipler;
+	centred( y, URL_TEXT_1, UITheme::Accent() );	y += line_height;
+	centred( y, URL_TEXT_2, UITheme::Accent() );
 }

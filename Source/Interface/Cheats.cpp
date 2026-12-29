@@ -20,6 +20,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+#include <algorithm>
 
 
 #include "Base/Types.h"
@@ -68,6 +70,11 @@ u32	codegroupcount = 0;
 //D3-XXXXXX YYYY 16-Bit If Not Equal To
 //04-XXXXXX ---- Write directly to Audio Interface (Daedalus only)
 
+// Codes come from a text file: never write outside emulated RAM, and no unaligned 16-bit
+// accesses (they raise an address error on the PSP).
+static inline bool CheatAddr8( u32 address )	{ return address < gRamSize; }
+static inline bool CheatAddr16( u32 address )	{ return (address & 1) == 0 && address + 2 <= gRamSize; }
+
 //*****************************************************************************
 //
 //*****************************************************************************
@@ -96,6 +103,9 @@ static void CheatCodes_Apply(u32 index, u32 mode)
 		{
 		case 0x80:
 		case 0xA0:
+			// Nothing to restore if it was never applied
+			if( !CheatAddr8(address) || (!enable && code->orig == CHEAT_CODE_MAGIC_VALUE) )
+				break;
 			// Check if orig value is initialized and valid to store current value
 			if((code->orig == CHEAT_CODE_MAGIC_VALUE) && code->orig )
 				code->orig = *(u8 *)(p_mem);
@@ -112,6 +122,8 @@ static void CheatCodes_Apply(u32 index, u32 mode)
 			break;
 		case 0x81:
 		case 0xA1:
+			if( !CheatAddr16(address) || (!enable && code->orig == CHEAT_CODE_MAGIC_VALUE) )
+				break;
 			// Check if orig value is initialized and valid to store current value
 			if((code->orig == CHEAT_CODE_MAGIC_VALUE) && code->orig )
 				code->orig = *(u16 *)(p_mem);
@@ -127,64 +139,52 @@ static void CheatCodes_Apply(u32 index, u32 mode)
 			*(u16 *)(p_mem) = value;
 			break;
 		case 0xD0:
-			skip = ( *(u8 *)(p_mem) != value );
+			skip = !CheatAddr8(address) || ( *(u8 *)(p_mem) != value );
 			break;
 		case 0xD1:
-			skip = ( *(u16 *)(p_mem) != value );
+			skip = !CheatAddr16(address) || ( *(u16 *)(p_mem) != value );
 			break;
 		case 0xD2:
-			skip = ( *(u8 *)(p_mem) == value );
+			skip = !CheatAddr8(address) || ( *(u8 *)(p_mem) == value );
 			break;
 		case 0xD3:
-			skip = ( *(u16 *)(p_mem) == value );
+			skip = !CheatAddr16(address) || ( *(u16 *)(p_mem) == value );
 			break;
 		case 0x88:
-			if( mode == GS_BUTTON )*(u8 *)(p_mem) = (u8)value;
+			if( mode == GS_BUTTON && CheatAddr8(address) )*(u8 *)(p_mem) = (u8)value;
 			break;
 		case 0x89:
-			if( mode == GS_BUTTON )	*(u16 *)(p_mem) = value;
-			break;
-		case 0x04:
-			if( ((code->addr >> 20) & 0xF) == 0x5 )
-				Memory_AI_SetRegister(code->addr & 0x0FFFFFFF, value);
+			if( mode == GS_BUTTON && CheatAddr16(address) )	*(u16 *)(p_mem) = value;
 			break;
 		case 0x50:
 			{
-				skip		= true;
+				// The next code is the template to repeat: consume it here
 				s32	count  = (s32)(address & 0x0000FF00) >> 8;	// repeat count
 				u32	offset =	(address & 0x000000FF);
 				u16	valinc =	value;
 
-				if( (num - 1) > 0)
+				if( num > 0 )
 				{
 					code++;
+					num--;
 					type		= code->addr >> 24;
 					address		= (code->addr & 0x00FFFFFF);
 					value		= code->val;
-					p_mem		= g_pu8RamBase + address;
 
-					switch(type)
+					for( ; enable && count > 0; count--, address += offset )
 					{
-					case 0x80:
-						do
+						if( type == 0x80 && CheatAddr8(address ^ U8_TWIDDLE) )
 						{
-							*(u8 *)((uintptr_t)p_mem ^ U8_TWIDDLE) = (u8)value;
-							p_mem += offset;
+							g_pu8RamBase[address ^ U8_TWIDDLE] = (u8)value;
 							value += (u8)valinc;
-							count--;
-						} while(count > 0);
-						break;
-					case 0x81:
-						do
+						}
+						else if( type == 0x81 && CheatAddr16(address ^ U16_TWIDDLE) )
 						{
-							*(u16 *)((uintptr_t)p_mem ^ U16_TWIDDLE) = value;
-							p_mem += offset;
+							*(u16 *)(g_pu8RamBase + (address ^ U16_TWIDDLE)) = value;
 							value += valinc;
-							count--;
-						} while(count > 0);
-						break;
-					default:
-						break;
+						}
+						else
+							break;
 					}
 				}
 				break;
@@ -262,7 +262,7 @@ void CheatCodes_Delete(u32 index)
 //*****************************************************************************
 //
 //*****************************************************************************
-bool CheatCodes_Read(const char *rom_name, const char *file [[maybe_unused]], u8 countryID)
+bool CheatCodes_Read(const char *rom_name, const char *file, u8 countryID)
 {
 	char			current_rom_name[64];
 	static char		last_rom_name[128];
@@ -290,21 +290,10 @@ bool CheatCodes_Read(const char *rom_name, const char *file [[maybe_unused]], u8
 	// Always clear when parsing a new ROM
 	CheatCodes_Clear();
 
-	stream = fopen("cheat_file", "rt");
+	stream = fopen(file, "rt");
 	if(stream == nullptr)
 	{
-		// File does not exist, try to create a new empty one
-		stream = fopen("cheat_file", "wt");
-
-		if(stream == nullptr)
-		{
-			//printf("Cannot find Daedalus.cht file and cannot create it.");
-			return false;
-		}
-
-		//printf("Cannot find Daedalus.cht file, creating an empty one\n");
-		fclose(stream);
-		return true;
+		return false;
 	}
 
 	// Locate the entry for current rom by searching for g_ROM.rh.Name
@@ -375,36 +364,39 @@ bool CheatCodes_Read(const char *rom_name, const char *file [[maybe_unused]], u8
 		codegroupcount = 0;
 		while(codegroupcount < numberofgroups && fgets(line, sizeof(line), stream) && strlen(line) > 8)
 		{
+			if( line[0] == '[' )	// next ROM: NumberOfGroups was too large
+				break;
+
 			// Codes for the group are in the string line[]
-			for(c1 = 0; line[c1] != '=' && line[c1] != '\0'; c1++) codegrouplist[codegroupcount].name[c1] = line[c1];
+			CODEGROUP & group = codegrouplist[codegroupcount];
+			const u32 length = strlen(line);
+			const char * equals = strchr(line, '=');
+			if( equals == nullptr )
+				continue;
+			c1 = equals - line;
 
-			// FIXME: xocde reckons this is dodgy - if c1 is 0 (first char is '='), this will index [-1]!
-			if(codegrouplist[codegroupcount].name[c1 - 1] != ',')
-			{
-				codegrouplist[codegroupcount].name[c1] = '\0';
-			}
-			else
-			{
-				codegrouplist[codegroupcount].name[c1 - 1] = '\0';
-			}
+			u32 name_length = std::min<u32>( c1, sizeof(group.name) - 1 );
+			if( name_length > 0 && line[name_length - 1] == ',' )
+				name_length--;
+			memcpy( group.name, line, name_length );
+			group.name[name_length] = '\0';
 
+			group.note[0] = '\0';
 			if(line[c1 + 1] == '"')
 			{
 				// we have a note for this cheat code group
-				u32 c3 = 0;
-
-				for(c3 = 0; line[c3 + c1 + 2] != '"' && line[c3 + c1 + 2] != '\0'; c3++)
-				{
-					codegrouplist[codegroupcount].note[c3] = line[c3 + c1 + 2];
-				}
-
-				codegrouplist[codegroupcount].note[c3] = '\0';
-				c1 = c1 + c3 + 3;
+				const char * note = equals + 2;
+				const char * end = strchr(note, '"');
+				if( end == nullptr )
+					continue;
+				const u32 note_length = std::min<u32>( end - note, sizeof(group.note) - 1 );
+				memcpy( group.note, note, note_length );
+				group.note[note_length] = '\0';
+				c1 = (end - line) + 1;
 			}
-			else
-			{
-				codegrouplist[codegroupcount].note[0] = '\0';
-			}
+
+			if( c1 + 2 > length )
+				continue;
 
 			u32 addr = 0, value = 0;
 			codegrouplist[codegroupcount].active = (line[c1 + 1] - '0') ? true : false;
@@ -413,11 +405,12 @@ bool CheatCodes_Read(const char *rom_name, const char *file [[maybe_unused]], u8
 
 			c1 += 2;
 
-			for(c2 = 0; c2 < (strlen(line) - c1 - 1) / 14; c2++, codegrouplist[codegroupcount].codecount++)
+			for(c2 = 0; length > c1 && c2 < (length - c1 - 1) / 14; c2++, codegrouplist[codegroupcount].codecount++)
 			{
 				if (c2 < MAX_CHEATCODE_PER_ENTRY)
 				{
-					sscanf( line + c1 + 1 + c2 * 14,"%08x-%04x", &addr, &value );
+					if( sscanf( line + c1 + 1 + c2 * 14,"%08x-%04x", &addr, &value ) != 2 )
+						break;
 					if( c2 > 0 && ((codegrouplist[codegroupcount].codelist[c2-1].addr >> 24) & 0xFF) == 0x50 )
 					{
 						//ToDO: Uncompress Serial Repeater cheat code; ex addr = (temp + offset) ^ U8_TWIDDLE

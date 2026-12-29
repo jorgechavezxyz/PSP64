@@ -48,9 +48,12 @@ class ISelectedRomComponent : public CSelectedRomComponent
 		// CUIComponent
 		virtual void				Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons );
 		virtual void				Render();
+		virtual std::vector<UITheme::Hint>	GetHints() const				{ return UITheme::ElementHints( mElements.GetSelectedElement() ); }
 
+		virtual const std::string &	GetRomName() const					{ return mRomName; }
 		virtual void				SetRomID( const RomID & rom_id )
 		{
+			mElements.SetSelected( 0 );
 			mRomID = rom_id;
 			RomSettings settings;
 			mRomName = CRomSettingsDB::Get()->GetSettings( rom_id, &settings ) ? settings.GameName : std::string();
@@ -106,11 +109,14 @@ void	ISelectedRomComponent::Update( float elapsed_time[[maybe_unused]], const gl
 {
 	if(old_buttons != new_buttons)
 	{
-		if( new_buttons & PSP_CTRL_UP )
+		// Newly pressed only: a held button must not act again when another one changes
+		const u32 pressed = new_buttons & ~old_buttons;
+
+		if( pressed & PSP_CTRL_UP )
 		{
 			mElements.SelectPrevious();
 		}
-		if( new_buttons & PSP_CTRL_DOWN )
+		if( pressed & PSP_CTRL_DOWN )
 		{
 			mElements.SelectNext();
 		}
@@ -118,15 +124,15 @@ void	ISelectedRomComponent::Update( float elapsed_time[[maybe_unused]], const gl
 		auto element = mElements.GetSelectedElement();
 		if( element != nullptr )
 		{
-			if( new_buttons & PSP_CTRL_LEFT )
+			if( pressed & PSP_CTRL_LEFT )
 			{
 				element->OnPrevious();
 			}
-			if( new_buttons & PSP_CTRL_RIGHT )
+			if( pressed & PSP_CTRL_RIGHT )
 			{
 				element->OnNext();
 			}
-			if( new_buttons & (PSP_CTRL_CROSS|PSP_CTRL_START) )
+			if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
 			{
 				element->OnSelected();
 			}
@@ -137,15 +143,8 @@ void	ISelectedRomComponent::Update( float elapsed_time[[maybe_unused]], const gl
 
 void	ISelectedRomComponent::Render()
 {
-	// Game name as a small heading above the actions
-	s32 top = UITheme::kContentTop;
-	if( !mRomName.empty() )
-	{
-		mpContext->DrawText( UITheme::kMarginX, top + UITheme::kRowH - 5 * multipler, mRomName, UITheme::Accent() );
-		top += UITheme::kRowH + 4 * multipler;
-	}
-
-	mElements.Draw( mpContext, UITheme::kMarginX, SCREEN_WIDTH - UITheme::kMarginX - 6 * multipler, AT_LEFT, top );
+	// The game's name is in the header (MainMenuScreen)
+	mElements.Draw( mpContext, UITheme::kMarginX, SCREEN_WIDTH - UITheme::kMarginX - 6 * multipler, AT_LEFT, UITheme::kContentTop );
 
 	if( auto element = mElements.GetSelectedElement(); element != nullptr )
 	{

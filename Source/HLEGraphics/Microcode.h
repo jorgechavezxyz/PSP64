@@ -40,13 +40,20 @@ enum GBIVersion
 	GBI_CONKER,
 	GBI_PD,
 	GBI_RS,
-	GBI_ACCLAIM
+	GBI_ACCLAIM,
+	GBI_T3D,		// Turbo3D: Dark Rift
+	GBI_ZSORT,		// Mia Hamm Soccer 64, Michael Owen's World League Soccer 2000
+	GBI_ZSORTBOSS,	// World Driver Championship
+	GBI_F5INDI		// Factor 5: Indiana Jones and the Infernal Machine / Star Wars Ep.1 Battle for Naboo
 };
+
+extern u32 gUcodeVersion;		// GBIVersion of the running task
 
 struct UcodeInfo
 {
 	const MicroCodeInstruction * func;
 	const char ** name;
+	u32 ucode_version;		// GBIVersion of the detected ucode (custom version for custom ucodes)
 };
 
 //*****************************************************************************

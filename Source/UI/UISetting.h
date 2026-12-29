@@ -38,6 +38,7 @@ public:
 	virtual const std::string	GetDescription() const	{ return mDescription; }
 
 	virtual bool			IsReadOnly() const		{ return false; }
+	virtual bool			CanChange() const		{ return !IsReadOnly(); }
 	//virtual bool			IsSelectable() const	{ return !IsReadOnly(); }		// We actually want to be able to read the descriptions of various settings, so don't do this.
 
 	virtual u32				GetHeight( CUIContext * context ) const;

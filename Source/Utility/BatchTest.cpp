@@ -49,7 +49,7 @@ void MakeRomList( const std::filesystem::path& romdir, std::vector< std::string 
 		if (entry.is_regular_file())
 		{
 			const std::filesystem::path& rom_filename = entry.path.filename();
-				if(std::find(valid_extensions.begin(), valid_extensions.end(), rom_filename.extension()) != valid_extensions.end())
+				if(ROM_HasValidExtension(rom_filename))
 				{
 					IO::Filename rompath;
 

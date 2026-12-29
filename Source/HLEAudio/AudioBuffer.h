@@ -32,25 +32,60 @@ struct Sample {
 // A utility class for buffering up samples, upsampling to the desired
 // output frequency and copying them to the desired output buffer.
 //
-// N.B. This class currently does no synchronisation - it's assumed that
-// the calling code will handle this
+// One thread calls AddSamples and one thread calls Drain; neither needs a lock.
 class CAudioBuffer {
 public:
   CAudioBuffer(u32 buffer_size);
   ~CAudioBuffer();
 
+  // Resamples and queues a block. Sleeps while more than the queue limit is waiting to be
+  // played, which keeps a game that runs too fast at the speed of the sound.
   void AddSamples(const Sample *samples, u32 num_samples, u32 frequency,
                   u32 output_freq);
   u32 Drain(Sample *samples, u32 num_samples);
 
   u32 GetNumBufferedSamples() const;
 
+  // Most output samples left waiting before AddSamples sleeps (the sound delay).
+  void SetQueueLimit(u32 num_samples) { mQueueLimit = num_samples; }
+
+  // Audio Rate Match: when the game is too slow to keep the queue filled, play up to twice as
+  // slowly (at a lower pitch) instead of leaving gaps.
+  void SetRateMatch(bool enable) { mRateMatch = enable; }
+
 private:
+  bool WaitForQueue(u32 max_queued);
+  u32 UpdateStretch(u32 output_freq);
+
   Sample *mBufferBegin;
   Sample *mBufferEnd;
 
   const Sample *volatile mReadPtr;
   Sample *volatile mWritePtr;
+  volatile u32 mDrainTime; // when Drain last took samples, in timer ticks
+  u32 mTicksPerSec;
+
+  // Used by AddSamples only
+  u32 mQueueLimit;
+  bool mRateMatch;
+  Sample mLastIn;  // last input sample of the previous block
+  u32 mPhase;      // position after mLastIn of the next output sample, 16.16
+  s32 mAvgQueued;  // smoothed queue length
+  const Sample *mStuckAt; // read position when the sound output was found stopped
+
+  // Used by Drain only
+  Sample mLastOut;  // last sample played
+  bool mRefilling;  // ran dry: silent until there is enough queued to go on
+  u32 mFadeIn;      // samples of the fade in still to do
+  u32 mHeldQueue;   // queue length at the previous silent Drain
+
+#ifdef DAEDALUS_AUTOLOAD
+public:
+  // Test harness (logged by main.cpp)
+  u32 mGaps;       // times the sound stopped because the queue ran dry
+  u32 mGapSamples; // samples of silence played
+  u32 mSleptMs;    // time AddSamples slept
+#endif
 };
 
 #endif // HLEAUDIO_AUDIOBUFFER_H_

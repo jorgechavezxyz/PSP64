@@ -63,15 +63,34 @@ CFragment *	CIndirectExitMap::LookupIndirectExit( u32 exit_address )
 extern "C"
 {
 
+alignas(8) SIndirectTarget	gIndirectTargets[ NUM_INDIRECT_TARGETS ];
+
 const void *	 IndirectExitMap_Lookup( CIndirectExitMap * p_map, u32 exit_address )
 {
 	CFragment *	p_fragment( p_map->LookupIndirectExit( exit_address ) );
 	if( p_fragment != nullptr )
 	{
-		return p_fragment->GetEntryTarget().GetTarget();
+		const void * p_target( p_fragment->GetEntryTarget().GetTarget() );
+
+		SIndirectTarget & entry( gIndirectTargets[ ( ( exit_address >> 2 ) ^ ( exit_address >> 11 ) ) & ( NUM_INDIRECT_TARGETS - 1 ) ] );
+		entry.Address = exit_address;
+		entry.Target = p_target;
+		return p_target;
 	}
 
 	return nullptr;
 }
 
+}
+
+
+//
+
+void	IndirectExitMap_ForgetTargets()
+{
+	for( SIndirectTarget & entry : gIndirectTargets )
+	{
+		entry.Address = 1;		// Never the address of an instruction
+		entry.Target = nullptr;
+	}
 }

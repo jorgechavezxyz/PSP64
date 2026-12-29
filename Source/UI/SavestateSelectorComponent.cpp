@@ -38,7 +38,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "UIElement.h"
 #include "UIScreen.h"
 #include "Menu.h"
+#include "Dialogs.h"
 #include "SavestateSelectorComponent.h"
+#include "Utility/AtomicFile.h"
 #include "Utility/Paths.h"
 #include "Utility/Stream.h"
 #include "Utility/Translate.h"
@@ -55,6 +57,7 @@ class ISavestateSelectorComponent : public CSavestateSelectorComponent
 		virtual void				Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons );
 		virtual void				Render();
 		virtual bool				IsFinished() const									{ return mIsFinished; }
+		virtual std::vector<UITheme::Hint>	GetHints() const;
 	public:
 		std::filesystem::path			current_slot_path;
 		bool					isGameRunning;
@@ -73,7 +76,6 @@ class ISavestateSelectorComponent : public CSavestateSelectorComponent
 
 		u32					mSelectedSlot;
 		bool					mIsFinished;
-		bool	deleteButtonTriggered;
 
 		CUIElementBag				mElements;
 		std::vector<std::string> 		mElementTitle;
@@ -107,8 +109,11 @@ namespace
     {
 		//XXXX Todo Add support for alternative directories
         std::filesystem::path save_directory = setBasePath("SaveStates");
-        std::filesystem::path full_directory = save_directory / slot_path;
-		std::filesystem::create_directory(full_directory);
+		// Some game names have characters a folder name can't ("v1.1/v1.2", ':')
+		std::string folder = slot_path.string();
+		for( char & ch : folder )
+			if( strchr( "\\/:*?\"<>|", ch ) ) ch = '_';
+        std::filesystem::path full_directory = save_directory / folder;
 
 		std::string filename_png = FORMAT_NAMESPACE::format("saveslot{}.ss.png", slot_idx);
         std::string filename_ss = FORMAT_NAMESPACE::format("saveslot{}.ss", slot_idx);
@@ -124,7 +129,6 @@ ISavestateSelectorComponent::ISavestateSelectorComponent( CUIContext * p_context
 ,	mOnSlotSelected( on_slot_selected )
 ,	mSelectedSlot( INVALID_SLOT )
 ,	mIsFinished( false )
-,	deleteButtonTriggered(false)
 {
 
 	if(!running_rom.empty()){
@@ -141,11 +145,13 @@ ISavestateSelectorComponent::ISavestateSelectorComponent( CUIContext * p_context
 
 void ISavestateSelectorComponent::LoadFolders() {
     u32 folderIndex = 0;
-    const char* const description_text = (mAccessType == AT_SAVING) ? "Select the slot in which to save" : "Select the slot from which to load";
+    const char* const description_text = "Show the savestates of this game.";
 
     // Clear unused vector or perform any other necessary cleanup
     mElements.Clear();
     mElementSlot.clear();
+    mElementTitle.clear();
+    mPreviewTexture = nullptr;
 
     // Clear variables if needed
     for (u32 i = 0; i < NUM_SAVESTATE_SLOTS; ++i) {
@@ -199,7 +205,7 @@ void ISavestateSelectorComponent::LoadSlots() {
 
             mSlotEmpty[i] = false;
          } else {
-             str = "Empty";
+             str += "  -  empty";
              mSlotEmpty[i] = true;
         }
 
@@ -238,82 +244,88 @@ void	ISavestateSelectorComponent::Update( float elapsed_time [[maybe_unused]], c
 		mOnSlotSelected( filename_ss.string().c_str());
 	}
 
-	if(old_buttons != new_buttons)
+	// Newly pressed only: a held button must not act again when another one changes
+	const u32 pressed = new_buttons & ~old_buttons;
+	if( pressed == 0 || mIsFinished )
+		return;
+
+	// Before anything that needs a row: this must also work with an empty list
+	if( pressed & (PSP_CTRL_CIRCLE|PSP_CTRL_SELECT) )
 	{
-	  if(mAccessType == AT_LOADING && deleteButtonTriggered)
+		if( isGameRunning )
 		{
-		  if( new_buttons & PSP_CTRL_TRIANGLE )
-			{
-				const u32 row = mElements.GetSelectedIndex();
-				if( row < mElementSlot.size() )
-					deleteSlot( mElementSlot[ row ] );
-			}
+			mIsFinished = true;
 		}
-
-		if( new_buttons & PSP_CTRL_UP )
+		else if( isDeletionAllowed )		// in a game's slots: back to the list of games
 		{
-			mElements.SelectPrevious();
-			if(mAccessType == AT_LOADING)
-			    deleteButtonTriggered=false;
+			LoadFolders();
+			isDeletionAllowed = false;
 		}
-		if( new_buttons & PSP_CTRL_DOWN )
+		return;
+	}
+
+	if( pressed & PSP_CTRL_UP )
+		mElements.SelectPrevious();
+	if( pressed & PSP_CTRL_DOWN )
+		mElements.SelectNext();
+
+	if( mElements.GetSelectedElement() == nullptr )
+		return;
+
+	if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
+	{
+		// Copies: selecting a game rebuilds the list, which destroys the element being run
+		const u32 row = mElements.GetSelectedIndex();
+		if( isDeletionAllowed )
 		{
-			mElements.SelectNext();
-			if(mAccessType == AT_LOADING)
-			    deleteButtonTriggered=false;
+			if( row < mElementSlot.size() )
+				OnSlotSelected( mElementSlot[ row ] );
 		}
-
-		auto	element = mElements.GetSelectedElement();
-		if( element != NULL )
+		else
 		{
-			if( new_buttons & PSP_CTRL_LEFT )
-			{
-				element->OnPrevious();
-			}
-			if( new_buttons & PSP_CTRL_RIGHT )
-			{
-				element->OnNext();
-			}
-			if( new_buttons & (PSP_CTRL_CROSS|PSP_CTRL_START) )
-			{
-				// Commit settings
-				element->OnSelected();
-			}
-			if( new_buttons & PSP_CTRL_SQUARE)
-			{
-				//delete savestate
-				if(mAccessType == AT_LOADING && isDeletionAllowed)
-				{
-				  if ((mElements.GetSelectedElement())->IsSelectable())
-				    deleteButtonTriggered=true;
-				}
-
-			}
-			if( new_buttons & (PSP_CTRL_CIRCLE|PSP_CTRL_SELECT) )
-			{
-				// Discard settings
-				deleteButtonTriggered=false;
-				if(isGameRunning == false)
-				{
-				  LoadFolders();
-				  isDeletionAllowed=false;
-				}
-				else
-					mIsFinished = true;
-			}
+			OnFolderSelected( row );
+		}
+	}
+	else if( ( pressed & PSP_CTRL_SQUARE ) && mAccessType == AT_LOADING && isDeletionAllowed )
+	{
+		const u32 row = mElements.GetSelectedIndex();
+		if( row < mElementSlot.size() )
+		{
+			const std::string prompt = "Delete slot " + std::to_string( mElementSlot[ row ] + 1 ) + "?";
+			if( gShowDialog->Render( mpContext, prompt.c_str(), false ) )
+				deleteSlot( mElementSlot[ row ] );
 		}
 	}
 }
 
-// Disabled for now, will be fixed soon
+std::vector<UITheme::Hint> ISavestateSelectorComponent::GetHints() const
+{
+	std::vector<UITheme::Hint> hints;
+	if( mElements.GetSelectedElement() != nullptr )
+	{
+		if( !isDeletionAllowed )
+			hints.push_back( { UITheme::G_CROSS, "Open" } );
+		else if( mAccessType == AT_SAVING )
+			hints.push_back( { UITheme::G_CROSS, "Save" } );
+		else
+		{
+			hints.push_back( { UITheme::G_CROSS, "Load" } );
+			hints.push_back( { UITheme::G_SQUARE, "Delete" } );
+		}
+	}
+	if( isGameRunning || isDeletionAllowed )
+		hints.push_back( { UITheme::G_CIRCLE, "Back" } );
+	return hints;
+}
+
 // Copyright (C) 2026 jorgechavezxyz (PSP64: savestate delete and preview slot mapping)
 void	ISavestateSelectorComponent::deleteSlot(u32 slot_idx)
 {
-	deleteButtonTriggered = false;
 	if( slot_idx >= NUM_SAVESTATE_SLOTS )
 		return;
 	std::error_code ec;
 	std::filesystem::remove( mPVFilename[ slot_idx ], ec );
+	std::filesystem::remove( AtomicFile_TempName( mPVFilename[ slot_idx ] ), ec );	// or it would be recovered
 	std::filesystem::remove( mPVScreenShot[ slot_idx ], ec );
 	mPreviewTexture = nullptr;
 	LoadSlots();
@@ -335,7 +347,8 @@ void	ISavestateSelectorComponent::Render()
 	{
 		if( mElements.GetNumElements() == 0 )
 		{
-			mpContext->DrawText( UITheme::kMarginX, UITheme::kContentTop + UITheme::kRowH, "No savestates found", UITheme::TextDim() );
+			mpContext->DrawText( UITheme::kMarginX, UITheme::kContentTop + UITheme::kRowH, isGameRunning || isDeletionAllowed ? "No savestates for this game" : "No savestates yet", UITheme::TextSelected() );
+			mpContext->DrawTextArea( UITheme::kMarginX, UITheme::kContentTop + UITheme::kRowH + 6 * multipler, SCREEN_WIDTH - 2 * UITheme::kMarginX, UITheme::kRowH, "To make one, press SELECT during a game and choose Save State.", UITheme::TextDim(), VA_TOP );
 		}
 		return;
 	}
@@ -356,14 +369,7 @@ void	ISavestateSelectorComponent::Render()
 		UITheme::DrawPreviewBox( mpContext, nullptr, 255, "Empty slot" );
 	}
 
-	if( deleteButtonTriggered )
-	{
-		UITheme::DrawInfo( mpContext, "Press Triangle to delete this savestate, or any other button to cancel." );
-	}
-	else
-	{
-		UITheme::DrawInfo( mpContext, element->GetDescription() );
-	}
+	UITheme::DrawInfo( mpContext, element->GetDescription() );
 }
 
 
@@ -376,13 +382,20 @@ void	ISavestateSelectorComponent::OnSlotSelected( u32 slot_idx )
 	if( mAccessType == AT_LOADING && mSlotEmpty[ slot_idx ] )
 		return;
 
+	if( mAccessType == AT_SAVING )
+	{
+		std::error_code ec;
+		std::filesystem::create_directories( mPVFilename[ slot_idx ].parent_path(), ec );
+	}
+
 	mSelectedSlot = slot_idx;
 }
 
 void	ISavestateSelectorComponent::OnFolderSelected( u32 index )
 {
-	current_slot_path = mElementTitle[index].c_str();
-	mElementTitle.clear();
+	if( index >= mElementTitle.size() )
+		return;
+	current_slot_path = mElementTitle[index];
 	LoadSlots();
 	isDeletionAllowed=true;
 }

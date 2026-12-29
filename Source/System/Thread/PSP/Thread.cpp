@@ -19,6 +19,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "System/Thread/Thread.h"
 
+#include <pspfpu.h>
 #include <pspthreadman.h>
 
 using ThreadHandle = s32;
@@ -47,6 +48,10 @@ struct SDaedThreadDetails
 static int StartThreadFunc( SceSize args, void *argp )
 {
 	int result( -1 );
+
+	// Like the main thread: the FPU control register is per thread, and by default a division by
+	// zero or an invalid conversion raises an exception.
+	pspFpuSetEnable( 0 );
 
 	if(args == sizeof(SDaedThreadDetails))
 	{

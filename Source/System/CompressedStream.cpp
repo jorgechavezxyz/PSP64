@@ -34,17 +34,27 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 COutStream::COutStream( const std::filesystem::path filename )
 :	mBufferCount( 0 )
 ,	mFile( gzopen( filename.string().c_str(), "wb" ) )
+,	mFailed( mFile == NULL )
 {
 }
 
 
 COutStream::~COutStream()
 {
+	Close();
+}
+
+
+bool	COutStream::Close()
+{
 	if ( mFile != NULL )
 	{
 		Flush();
-		gzclose( toGzipFile(mFile) );
+		if( gzclose( toGzipFile(mFile) ) != Z_OK )
+			mFailed = true;
+		mFile = NULL;
 	}
+	return !mFailed;
 }
 
 
@@ -63,7 +73,9 @@ bool	COutStream::Flush()
 
 	mBufferCount = 0;
 
-	return gzwrite( toGzipFile(mFile), mBuffer, count ) == count;
+	if( count > 0 && gzwrite( toGzipFile(mFile), mBuffer, count ) != count )
+		mFailed = true;
+	return !mFailed;
 }
 
 
@@ -200,6 +212,28 @@ bool	CInStream::ReadData( void * data, u32 length )
 	}
 
 	return false;
+}
+
+
+// A truncated file (interrupted or out-of-space write) must be refused before any of it is used.
+bool	CInStream::IsComplete( u32 min_length )
+{
+	if ( mFile == NULL )
+		return false;
+
+	Reset();
+	u32		total( 0 );
+	int		bytes_read;
+	while( (bytes_read = gzread( toGzipFile(mFile), mBuffer, BUFFER_SIZE )) > 0 )
+		total += bytes_read;
+
+	int		error( Z_OK );
+	gzerror( toGzipFile(mFile), &error );
+	const bool	complete( bytes_read == 0 && error == Z_OK && total >= min_length );
+
+	gzclearerr( toGzipFile(mFile) );
+	Reset();
+	return complete;
 }
 
 

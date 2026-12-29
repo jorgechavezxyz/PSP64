@@ -38,5 +38,9 @@ void RSP_HLE_Reset();
 void RSP_HLE_ProcessTask();
 void RSP_HLE_Finished(u32 setbits);
 void RSP_HLE_PollSuspended();
+void RSP_HLE_InterruptSoon();		// The running task calls the CPU
+void RSP_HLE_SPEvent();
+// Waits for an audio task running asynchronously (PSP Media Engine) and makes its results visible.
+void RSP_HLE_FinishAudio();
 
 #endif // CORE_RSP_HLE_H_

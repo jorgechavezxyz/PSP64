@@ -379,7 +379,7 @@ bool IIniFile::Open( const std::filesystem::path &filename )
 				#ifdef DAEDALUS_ENABLE_ASSERTS
 				DAEDALUS_ASSERT( p_current_section != NULL, "There is no current section" );
 				#endif
-				IIniFileProperty * p_property( new IIniFileProperty( key, value ) );
+				IIniFileProperty * p_property( new IIniFileProperty( key, value ? value : "" ) );
 
 				p_current_section->AddProperty( p_property );
 			}

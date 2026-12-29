@@ -16,10 +16,14 @@
 #define _Temp4		(_AuxBase + 0x2C)
 #define _Events		(_AuxBase + 0x30)
 
+#define CHECK_EXCEPTIONS	1	//CPU_CHECK_EXCEPTIONS in CPU.h
+
 	.set noat
 
 	.extern HandleException_extern
-	.extern CPU_UpdateCounter
+	.extern gIndirectTargets
+	.extern gTLBRecentRead
+	.extern gTLBRecentWrite
 	.extern IndirectExitMap_Lookup
 	.extern g_MemoryLookupTableReadForDynarec
 	.extern Write32BitsForDynaRec
@@ -32,6 +36,9 @@
 	.global _ReturnFromDynaRec
 	.global _DirectExitCheckNoDelay
 	.global _DirectExitCheckDelay
+	.global _DirectExitEvent
+	.global _DirectExitUnlinked
+	.global _IndirectExitJump
 	.global _IndirectExitCheck
 	.global _ReturnFromDynaRecIfStuffToDo
 	.global _DaedalusICacheInvalidate
@@ -232,26 +239,106 @@ _DirectExitCheckCheckCount:
 
 
 #######################################################################################
-#	Update counter. If StuffToDo flags is clear on return,
-#	a0 - instructions executed
+#	The two ways out of CCodeGeneratorPSP::GenerateExitCode when it can't jump to the next fragment:
+#		-16	j		next fragment
+#		-12	sw		$v0, Count
+#		 -8	jal		_DirectExitEvent
+#		 -4	sw		$v0, Count
+#		  0	jal		_DirectExitUnlinked		<- $ra of the first
+#		  4	nop
+#		  8	.word	exit pc					<- $ra of the second
+_DirectExitEvent:
+	lw		$a1, 8($ra)
+	or		$s0, $ra, $0
+	jal		CPU_HANDLE_COUNT_INTERRUPT
+	sw		$a1, _CurrentPC($fp)
+
+	lw		$v1, _StuffToDo($fp)
+	bne		$v1, $0, _ReturnFromDynaRec
+	lw		$v0, _C0_Count($fp)		# The jump's delay slot stores it again
+	addiu	$ra, $s0, -16
+	jr		$ra
+	nop
+
+_DirectExitUnlinked:
+	lw		$a1, 0($ra)
+	j		_ReturnFromDynaRec
+	sw		$a1, _CurrentPC($fp)
+
+#######################################################################################
+#	JR and JALR: as _IndirectExitCheck, but Delay is known to be NO_DELAY. Arguments as below.
+_IndirectExitJump:
+	lw		$v0, _C0_Count($fp)
+	lw		$v1, _Events($fp)
+	addu	$v0, $v0, $a0
+	subu	$v1, $v1, $a0
+	sw		$v0, _C0_Count($fp)
+	blez	$v1, indirect_jump_count
+	sw		$v1, _Events($fp)
+
+	# An MTC0 that enables interrupts is often followed by JR: this has to be tested here
+	lw		$v0, _StuffToDo($fp)
+	sll		$a0, $a2, 1
+	srl		$v1, $a2, 8
+	bne		$v0, $0, _ReturnFromDynaRec
+	sw		$a2, _CurrentPC($fp)
+
+	# As indirect_exit_lookup
+	xor		$v1, $v1, $a0
+	andi	$v1, $v1, 0xff8
+	lui		$a0, %hi(gIndirectTargets)
+	addu	$a0, $a0, $v1
+	lw		$v1, %lo(gIndirectTargets)($a0)
+	lw		$v0, %lo(gIndirectTargets+4)($a0)
+	bne		$v1, $a2, indirect_exit_miss
+	nop
+	jr		$v0
+	nop
+
+indirect_jump_count:
+	b		indirect_exit_count
+	sw		$a2, _CurrentPC($fp)
+
+#######################################################################################
+#	Update counter. If StuffToDo flags is clear on return, continue at the exit pc.
+#	a0 - cycles executed (instructions * gCountPerOp)
 #	a1 - CIndirectExitMap pointer
 #	a2 - exit pc (exit delay is always NO_DELAY)
 _IndirectExitCheck:
-	or		$s0, $a1, $0		# Keep track of map pointer
-	or		$s1, $a2, $0		# and the exit pc
 
-	# Can avoid these until _ReturnFromDynaRec?
+	# As _DirectExitCheckNoDelay
+	lw		$v0, _C0_Count($fp)		# COUNT register
+	lw		$v1, _Events($fp)		# Events[0].mCount
 	sw		$a2, _CurrentPC($fp) 	# CurrentPC
-	jal		CPU_UpdateCounter	# a0 holds instructions executed
+	addu	$v0, $v0, $a0
+	subu	$v1, $v1, $a0
+	sw		$v0, _C0_Count($fp)
 	sw		$0,  _Delay($fp)		# Delay (NO_DELAY)
+	blez	$v1, indirect_exit_count
+	sw		$v1, _Events($fp)
 
-	lw		$v0, _StuffToDo($fp)		# StuffToDo
+	lw		$v0, _StuffToDo($fp)
+indirect_exit_lookup:
+	sll		$a0, $a2, 1
+	srl		$v1, $a2, 8
 	bne		$v0, $0, _ReturnFromDynaRec
+	xor		$v1, $v1, $a0
+
+	# gIndirectTargets[ (pc >> 2 ^ pc >> 11) & 511 ], 8 bytes each: see IndirectExitMap.cpp
+	andi	$v1, $v1, 0xff8
+	lui		$a0, %hi(gIndirectTargets)
+	addu	$a0, $a0, $v1
+	lw		$v1, %lo(gIndirectTargets)($a0)
+	lw		$v0, %lo(gIndirectTargets+4)($a0)
+	bne		$v1, $a2, indirect_exit_miss
+	nop
+	jr		$v0
 	nop
 
-	or		$a0, $s0, $0		# p_map
+indirect_exit_miss:
+	or		$a0, $a1, $0		# p_map
 	jal		IndirectExitMap_Lookup
-	or		$a1, $s1, $0		# exit_pc
+	or		$a1, $a2, $0		# exit_pc
 
 	# $v0 holds pointer to indirect target. If it's 0, it means it's not compiled yet
 	beq		$v0, $0,  _ReturnFromDynaRec
@@ -259,6 +346,16 @@ _IndirectExitCheck:
 
 	jr		$v0
 	nop
+
+indirect_exit_count:
+	or		$s0, $a1, $0		# Keep track of map pointer
+	jal		CPU_HANDLE_COUNT_INTERRUPT
+	or		$s1, $a2, $0		# and the exit pc
+
+	or		$a1, $s0, $0
+	or		$a2, $s1, $0
+	b		indirect_exit_lookup
+	lw		$v0, _StuffToDo($fp)
 
 
 #######################################################################################
@@ -269,8 +366,25 @@ _IndirectExitCheck:
 # a0 address (pre-swizzled)
 # a1 current_pc
 #
+#	A load leaves the dynarec only for an exception of its own. For anything else that is waiting, such as an interrupt
+#	that an MTC0 or __osRestoreInt just let in, it has to finish first: the exit skips the instruction, and the
+#	register would keep its old value. The next exit takes the interrupt.
 .macro READ_BITS	function, load_instruction
 \function:
+	# gTLBRecentRead[ (address >> 12) & 127 ], 8 bytes each: see TLB.h
+	srl		$v0, $a0, 9
+	andi	$v0, $v0, 0x3f8
+	lui		$v1, %hi(gTLBRecentRead)
+	addu	$v1, $v1, $v0
+	lw		$v0, %lo(gTLBRecentRead)($v1)
+	xor		$v0, $v0, $a0			# Only the page counts, not the offset in it
+	srl		$v0, $v0, 12
+	bnez	$v0, 1f
+	lw		$v1, %lo(gTLBRecentRead+4)($v1)
+	addu	$v1, $v1, $a0
+	jr		$ra
+	\load_instruction	$v0, 0($v1)
+1:
 
 	sw		$ra, _Temp1($fp) 	# Temp storage
 
@@ -284,9 +398,9 @@ _IndirectExitCheck:
 	jalr	$v0
 	sw		$a1, _CurrentPC($fp) 	# CurrentPC
 
-	jal		_ReturnFromDynaRecIfStuffToDo
-	move	$a0,$0
-
+	lw		$v1, _StuffToDo($fp)
+	andi	$v1, $v1, CHECK_EXCEPTIONS
+	bne		$v1, $0, exception_exit
 	lw		$ra, _Temp1($fp) 	# Temp storage
 
 	jr		$ra
@@ -296,6 +410,20 @@ _IndirectExitCheck:
 
 .macro READ_BITS_BD	function, load_instruction
 \function:
+	# gTLBRecentRead[ (address >> 12) & 127 ], 8 bytes each: see TLB.h
+	srl		$v0, $a0, 9
+	andi	$v0, $v0, 0x3f8
+	lui		$v1, %hi(gTLBRecentRead)
+	addu	$v1, $v1, $v0
+	lw		$v0, %lo(gTLBRecentRead)($v1)
+	xor		$v0, $v0, $a0			# Only the page counts, not the offset in it
+	srl		$v0, $v0, 12
+	bnez	$v0, 1f
+	lw		$v1, %lo(gTLBRecentRead+4)($v1)
+	addu	$v1, $v1, $a0
+	jr		$ra
+	\load_instruction	$v0, 0($v1)
+1:
 
 	sw		$ra, _Temp1($fp) 	# Temp storage
 	sw		$a1, _CurrentPC($fp) 	# CurrentPC
@@ -311,12 +439,12 @@ _IndirectExitCheck:
 	jalr	$v0
 	sw		$v1, _Delay($fp)		# Delay
 
-	jal		_ReturnFromDynaRecIfStuffToDo
-	move	$a0,$0
+	lw		$v1, _StuffToDo($fp)
+	andi	$v1, $v1, CHECK_EXCEPTIONS
+	bne		$v1, $0, exception_exit
+	lw		$ra, _Temp1($fp) 	# Temp storage
 
 	sw		$0, _Delay($fp)		# Delay <- NO_DELAY
-
-	lw		$ra, _Temp1($fp) 	# Temp storage
 
 	jr		$ra
 	\load_instruction	$v0, 0($v0)		# e.g. lbu, lhu, lw etc
@@ -346,7 +474,24 @@ _IndirectExitCheck:
 # a1 value
 # a2 current_pc
 #
+.macro WRITE_RECENT	store_instruction
+	srl		$v0, $a0, 9
+	andi	$v0, $v0, 0x3f8
+	lui		$v1, %hi(gTLBRecentWrite)
+	addu	$v1, $v1, $v0
+	lw		$v0, %lo(gTLBRecentWrite)($v1)
+	xor		$v0, $v0, $a0			# Only the page counts, not the offset in it
+	srl		$v0, $v0, 12
+	bnez	$v0, 1f
+	lw		$v1, %lo(gTLBRecentWrite+4)($v1)
+	addu	$v1, $v1, $a0
+	jr		$ra
+	\store_instruction	$a1, 0($v1)
+1:
+.endm
+
 _WriteBitsDirect_u32:
+	WRITE_RECENT sw
 	sw		$ra, _Temp1($fp) 	# Temp storage
 
 	jal		Write32BitsForDynaRec
@@ -360,6 +505,7 @@ _WriteBitsDirect_u32:
 	nop
 
 _WriteBitsDirectBD_u32:
+	WRITE_RECENT sw
 	sw		$ra, _Temp1($fp) 	# Temp storage
 
 	sw		$a2, _CurrentPC($fp) 	# CurrentPC
@@ -376,6 +522,7 @@ _WriteBitsDirectBD_u32:
 	sw		$0, _Delay($fp)		# Delay <- NO_DELAY
 
 _WriteBitsDirect_u16:
+	WRITE_RECENT sh
 	sw		$ra, _Temp1($fp) 	# Temp storage
 
 	jal		Write16BitsForDynaRec
@@ -390,6 +537,7 @@ _WriteBitsDirect_u16:
 
 
 _WriteBitsDirectBD_u16:
+	WRITE_RECENT sh
 	sw		$ra, _Temp1($fp) 	# Temp storage
 
 	sw		$a2, _CurrentPC($fp) 	# CurrentPC
@@ -406,6 +554,7 @@ _WriteBitsDirectBD_u16:
 	sw		$0, _Delay($fp)		# Delay <- NO_DELAY
 
 _WriteBitsDirect_u8:
+	WRITE_RECENT sb
 	sw		$ra, _Temp1($fp) 	# Temp storage
 
 	jal		Write8BitsForDynaRec
@@ -419,6 +568,7 @@ _WriteBitsDirect_u8:
 	nop
 
 _WriteBitsDirectBD_u8:
+	WRITE_RECENT sb
 	sw		$ra, _Temp1($fp) 	# Temp storage
 	sw		$a2, _CurrentPC($fp) 	# CurrentPC
 	li		$v1, 1				# EXEC_DELAY
@@ -498,8 +648,18 @@ dtof_normal:
 	srl		$v1, $a1, 31			/* v1 = (a1>>31) & 1 */
 dtof_normal2:
 	ins		$v0, $v1, 31, 1			/* v0 = (v0 & 0x7FFFFFFF) | (v1 << 31) */
-	jr		$ra						/* return */
 	ins		$v0, $a3, 23, 8			/* v0 = (v0 & 0x8007FFFF) | (a3 << 23) */
+
+	# Round to nearest, ties to even, like the interpreter. Cutting the lower 29 bits off made every constant of
+	# a sine too small: Rocket and Ridge Racer 64 then took the square root of 1 - cos * cos < 0. A carry goes
+	# into the exponent, as it should.
+	ext		$a2, $a0, 0, 29			/* a2 = what doesn't fit */
+	andi	$a3, $v0, 1
+	addu	$a2, $a2, $a3			/* a tie rounds up only if v0 is odd */
+	lui		$a3, 0x1000				/* a3 = half */
+	sltu	$a2, $a3, $a2
+	jr		$ra						/* return */
+	addu	$v0, $v0, $a2
 
 dtof_denormal:
 	sll		$a2, $a1, 12			/* a2 = a1 << 12 */

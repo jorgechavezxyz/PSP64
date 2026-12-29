@@ -67,6 +67,75 @@ inline s32 vfpu_TriNormSign(u8 *Base, u32 v0, u32 v1, u32 v2) {
 }
 
 
+// out = a * b, 4x4 column-major (as glm). All three 16-byte aligned; out may be a or b.
+inline void vfpu_MtxMul(float *out, const float *a, const float *b) {
+	__asm__ volatile (
+		"lv.q	C000,  0(%1)\n"
+		"lv.q	C010, 16(%1)\n"
+		"lv.q	C020, 32(%1)\n"
+		"lv.q	C030, 48(%1)\n"
+		"lv.q	C100,  0(%2)\n"
+		"lv.q	C110, 16(%2)\n"
+		"lv.q	C120, 32(%2)\n"
+		"lv.q	C130, 48(%2)\n"
+		"vmmul.q	M200, M000, M100\n"
+		"sv.q	C200,  0(%0)\n"
+		"sv.q	C210, 16(%0)\n"
+		"sv.q	C220, 32(%0)\n"
+		"sv.q	C230, 48(%0)\n"
+	: : "r"(out), "r"(a), "r"(b) : "memory" );
+}
+
+
+// N64 matrix (16 high halves, then 16 low halves, halfwords swapped in each word) to floats.
+// out 16-byte aligned, in word aligned: the N64 only guarantees 8 bytes, so no lv.q, and
+// ulv.q corrupts FPU registers on a PSP-1000.
+inline void vfpu_MtxFromN64(float *out, const void *in) {
+	__asm__ volatile (
+		"lv.s	S000,  0(%1)\n"				//C000 = high halves of rows 0 and 1
+		"lv.s	S001,  4(%1)\n"
+		"lv.s	S002,  8(%1)\n"
+		"lv.s	S003, 12(%1)\n"
+		"lv.s	S010, 16(%1)\n"				//C010 = high halves of rows 2 and 3
+		"lv.s	S011, 20(%1)\n"
+		"lv.s	S012, 24(%1)\n"
+		"lv.s	S013, 28(%1)\n"
+		"lv.s	S020, 32(%1)\n"				//C020 = low halves of rows 0 and 1
+		"lv.s	S021, 36(%1)\n"
+		"lv.s	S022, 40(%1)\n"
+		"lv.s	S023, 44(%1)\n"
+		"lv.s	S030, 48(%1)\n"				//C030 = low halves of rows 2 and 3
+		"lv.s	S031, 52(%1)\n"
+		"lv.s	S032, 56(%1)\n"
+		"lv.s	S033, 60(%1)\n"
+		"vs2i.p	C100, C000\n"				//signed, << 16
+		"vs2i.p	C110, C002\n"
+		"vs2i.p	C120, C010\n"
+		"vs2i.p	C130, C012\n"
+		"vus2i.p	C200, C020\n"				//unsigned, << 15
+		"vus2i.p	C210, C022\n"
+		"vus2i.p	C220, C030\n"
+		"vus2i.p	C230, C032\n"
+		"vi2f.q	C100, C100, 16\n"
+		"vi2f.q	C110, C110, 16\n"
+		"vi2f.q	C120, C120, 16\n"
+		"vi2f.q	C130, C130, 16\n"
+		"vi2f.q	C200, C200, 31\n"
+		"vi2f.q	C210, C210, 31\n"
+		"vi2f.q	C220, C220, 31\n"
+		"vi2f.q	C230, C230, 31\n"
+		"vadd.q	C100, C100[y,x,w,z], C200[y,x,w,z]\n"
+		"vadd.q	C110, C110[y,x,w,z], C210[y,x,w,z]\n"
+		"vadd.q	C120, C120[y,x,w,z], C220[y,x,w,z]\n"
+		"vadd.q	C130, C130[y,x,w,z], C230[y,x,w,z]\n"
+		"sv.q	C100,  0(%0)\n"
+		"sv.q	C110, 16(%0)\n"
+		"sv.q	C120, 32(%0)\n"
+		"sv.q	C130, 48(%0)\n"
+	: : "r"(out), "r"(in) : "memory" );
+}
+
+
 //Do SIN/COS in one go on VFPU //Corn
 inline void vfpu_sincos(float r, float *s, float *c) {
 	__asm__ volatile (

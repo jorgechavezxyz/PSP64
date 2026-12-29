@@ -663,6 +663,30 @@ void	CAssemblyWriterPSP::MFLO( EPspReg rd )
 	SpecOpLogical( rd, PspReg_R0, SpecOp_MFLO, PspReg_R0 );
 }
 
+void	CAssemblyWriterPSP::MTLO( EPspReg rs )
+{
+	PspOpCode		op_code;
+	op_code._u32 = 0;
+
+	op_code.op = OP_SPECOP;
+	op_code.spec_op = SpecOp_MTLO;
+	op_code.rs = rs;
+
+	AppendOp( op_code );
+}
+
+void	CAssemblyWriterPSP::MTHI( EPspReg rs )
+{
+	PspOpCode		op_code;
+	op_code._u32 = 0;
+
+	op_code.op = OP_SPECOP;
+	op_code.spec_op = SpecOp_MTHI;
+	op_code.rs = rs;
+
+	AppendOp( op_code );
+}
+
 
 //
 
@@ -931,6 +955,14 @@ void	CAssemblyWriterPSP::TRUNC_W_S( EPspFloatReg fd, EPspFloatReg fs )
 
 //
 
+void	CAssemblyWriterPSP::CEIL_W_S( EPspFloatReg fd, EPspFloatReg fs )
+{
+	Cop1Op( Cop1Op_SInstr, fd, fs, Cop1OpFunc_CEIL_W );
+}
+
+
+//
+
 void	CAssemblyWriterPSP::FLOOR_W_S( EPspFloatReg fd, EPspFloatReg fs )
 {
 	Cop1Op( Cop1Op_SInstr, fd, fs, Cop1OpFunc_FLOOR_W );
@@ -999,4 +1031,151 @@ CJumpLocation	CAssemblyWriterPSP::BC1F( CCodeLabel target, bool insert_delay )
 CJumpLocation	CAssemblyWriterPSP::BC1T( CCodeLabel target, bool insert_delay )
 {
 	return BranchCop1( Cop1BCOp_BC1T, target, insert_delay );
+}
+
+//*****************************************************************************
+//
+//*****************************************************************************
+void	CAssemblyWriterPSP::MOVZ( EPspReg rd, EPspReg rs, EPspReg rt )
+{
+	PspOpCode	op_code;
+	op_code._u32 = ( u32( rs ) << 21 ) | ( u32( rt ) << 16 ) | ( u32( rd ) << 11 ) | 0x0a;
+	AppendOp( op_code );
+}
+
+//*****************************************************************************
+//	What an instruction reads and writes, for the few kinds FillDelaySlot moves or moves past.
+//	Bit n is CPU register n, bit 32 + n FPU register n.
+//*****************************************************************************
+namespace
+{
+	struct SOpUsage
+	{
+		u64		Reads;
+		u64		Writes;
+		bool	Load;
+		bool	Store;
+	};
+
+	bool	GetOpUsage( u32 op, SOpUsage * p_usage )
+	{
+		const u64	rs( 1ull << ( ( op >> 21 ) & 31 ) );
+		const u64	rt( 1ull << ( ( op >> 16 ) & 31 ) );
+		const u64	rd( 1ull << ( ( op >> 11 ) & 31 ) );
+		const u64	ft( rt << 32 ), fs( rd << 32 ), fd( 1ull << ( 32 + ( ( op >> 6 ) & 31 ) ) );
+		const u32	funct( op & 63 );
+
+		*p_usage = SOpUsage { 0, 0, false, false };
+		switch( op >> 26 )
+		{
+		case 0x00:
+			switch( funct )
+			{
+			case 0x00: case 0x02: case 0x03:							// SLL SRL SRA
+				if( op == 0 )	return false;
+				p_usage->Reads = rt;		p_usage->Writes = rd;	return true;
+			case 0x04: case 0x06: case 0x07:							// SLLV SRLV SRAV
+			case 0x21: case 0x23: case 0x24: case 0x25: case 0x26:		// ADDU SUBU AND OR XOR
+			case 0x27: case 0x2a: case 0x2b:							// NOR SLT SLTU
+				p_usage->Reads = rs | rt;	p_usage->Writes = rd;	return true;
+			}
+			return false;
+
+		case 0x09: case 0x0a: case 0x0b: case 0x0c: case 0x0d: case 0x0e:	// ADDIU SLTI SLTIU ANDI ORI XORI
+			p_usage->Reads = rs;			p_usage->Writes = rt;	return true;
+		case 0x0f:														// LUI
+			p_usage->Writes = rt;	return true;
+
+		case 0x11:
+			switch( ( op >> 21 ) & 31 )
+			{
+			case 0x04:													// MTC1
+				p_usage->Reads = rt;		p_usage->Writes = fs;	return true;
+			case 0x10:
+				if( funct <= 0x02 )			{ p_usage->Reads = fs | ft;	p_usage->Writes = fd;	return true; }	// ADD.S SUB.S MUL.S
+				if( funct == 0x06 )			{ p_usage->Reads = fs;		p_usage->Writes = fd;	return true; }	// MOV.S
+				return false;
+			}
+			return false;
+
+		case 0x20: case 0x21: case 0x23: case 0x24: case 0x25:			// LB LH LW LBU LHU
+			p_usage->Reads = rs;			p_usage->Writes = rt;	p_usage->Load = true;	return true;
+		case 0x31:														// LWC1
+			p_usage->Reads = rs;			p_usage->Writes = ft;	p_usage->Load = true;	return true;
+		case 0x28: case 0x29: case 0x2b:								// SB SH SW
+			p_usage->Reads = rs | rt;		p_usage->Store = true;	return true;
+		case 0x39:														// SWC1
+			p_usage->Reads = rs | ft;		p_usage->Store = true;	return true;
+		}
+		return false;
+	}
+}
+
+bool	CAssemblyWriterPSP::HasDelaySlot( u32 op )
+{
+	const u32	major( op >> 26 );
+	if( major == 0 )		return ( op & 0x3e ) == 0x08;						// JR JALR
+	if( major == 0x11 )		return ( ( op >> 21 ) & 31 ) == 0x08;				// BC1x
+	return ( major >= 1 && major <= 7 ) || ( major >= 0x14 && major <= 0x17 );
+}
+
+//*****************************************************************************
+//	A branch was just written with a NOP in its delay slot. Look for an earlier instruction that
+//	does as well there (it runs whether or not the branch is taken, like before) and close the gap.
+//	Returns where the branch is now.
+//*****************************************************************************
+CJumpLocation	CAssemblyWriterPSP::FillDelaySlot( CJumpLocation branch )
+{
+	const u32	MAX_DISTANCE( 5 );
+	const u32	end( mpCurrentBuffer->GetSize() );
+	if( end < 12 )	return branch;
+
+	const u32	branch_pos( end - 8 );
+	if( mpCurrentBuffer->ReadDWORD( end - 4 ) != 0 )	return branch;
+	if( mpCurrentBuffer->GetJumpLocation().GetTargetU8P() - branch.GetTargetU8P() != 8 )	return branch;
+
+	const u32	branch_op( mpCurrentBuffer->ReadDWORD( branch_pos ) );
+	// Not for 'likely' branches: they skip the delay slot
+	const u32	major( branch_op >> 26 );
+	u64			reads;		// By what the instruction would move past
+	if( major >= 0x04 && major <= 0x07 )									reads = ( 1ull << ( ( branch_op >> 21 ) & 31 ) ) | ( 1ull << ( ( branch_op >> 16 ) & 31 ) );
+	else if( major == 0x01 && ( ( branch_op >> 16 ) & 31 ) <= 1 )			reads = 1ull << ( ( branch_op >> 21 ) & 31 );
+	else if( major == 0x11 && ( ( branch_op >> 16 ) & 31 ) <= 1 )			reads = 0;
+	else																	return branch;
+
+	u64			writes( 0 );
+	bool		loads( false ), stores( false );
+	const u32	first( mpCurrentBuffer->GetLastLabelPos() );
+
+	for( u32 distance = 1; distance <= MAX_DISTANCE && first + distance * 4 <= branch_pos; ++distance )
+	{
+		const u32	pos( branch_pos - distance * 4 );
+		const u32	op( mpCurrentBuffer->ReadDWORD( pos ) );
+		SOpUsage	usage;
+		if( !GetOpUsage( op, &usage ) )		return branch;
+		if( pos >= 4 && HasDelaySlot( mpCurrentBuffer->ReadDWORD( pos - 4 ) ) )	return branch;
+
+		if( ( usage.Writes & ( reads | writes ) ) == 0 && ( usage.Reads & writes ) == 0 &&
+			!( usage.Store && ( loads || stores ) ) && !( usage.Load && stores ) )
+		{
+			mpCurrentBuffer->RewindTo( pos + distance * 4 - 4 );
+			const CJumpLocation	new_location( mpCurrentBuffer->GetJumpLocation() );
+			mpCurrentBuffer->RewindTo( pos );
+			PspOpCode	moved;
+			for( u32 i = 1; i <= distance; ++i )
+			{
+				moved._u32 = mpCurrentBuffer->ReadDWORD( pos + i * 4 );
+				AppendOp( moved );
+			}
+			moved._u32 = op;
+			AppendOp( moved );
+			return new_location;
+		}
+
+		reads |= usage.Reads;
+		writes |= usage.Writes;
+		loads |= usage.Load;
+		stores |= usage.Store;
+	}
+	return branch;
 }

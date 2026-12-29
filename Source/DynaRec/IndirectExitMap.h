@@ -43,4 +43,15 @@ class CIndirectExitMap
 //
 extern "C" { const void *	 IndirectExitMap_Lookup( CIndirectExitMap * p_map, u32 exit_address ); }
 
+// Targets found before, which _IndirectExitCheck (DynaRecStubs.S) looks at first.
+// Has to be emptied whenever a fragment is removed.
+struct SIndirectTarget
+{
+	u32				Address;
+	const void *	Target;
+};
+static const u32 NUM_INDIRECT_TARGETS = 512;
+
+void	IndirectExitMap_ForgetTargets();
+
 #endif // DYNAREC_INDIRECTEXITMAP_H_

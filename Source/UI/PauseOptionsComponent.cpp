@@ -59,6 +59,7 @@ class IPauseOptionsComponent : public CPauseOptionsComponent
 		// CUIComponent
 		virtual void				Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons );
 		virtual void				Render();
+		virtual std::vector<UITheme::Hint>	GetHints() const				{ return UITheme::ElementHints( mElements.GetSelectedElement() ); }
 
 	private:
 				void				OnResume();
@@ -87,6 +88,7 @@ class IPauseOptionsComponent : public CPauseOptionsComponent
 		std::function<void()>					mOnReset;
 
 		CUIElementBag				mElements;
+		bool						mStateRequested = false;	// a slot was chosen in the save/load screen
 };
 
 
@@ -141,11 +143,14 @@ void	IPauseOptionsComponent::Update( float elapsed_time [[maybe_unused]], const 
 {
 	if(old_buttons != new_buttons)
 	{
-		if( new_buttons & PSP_CTRL_UP )
+		// Newly pressed only: a held button must not act again when another one changes
+		const u32 pressed = new_buttons & ~old_buttons;
+
+		if( pressed & PSP_CTRL_UP )
 		{
 			mElements.SelectPrevious();
 		}
-		if( new_buttons & PSP_CTRL_DOWN )
+		if( pressed & PSP_CTRL_DOWN )
 		{
 			mElements.SelectNext();
 		}
@@ -153,15 +158,15 @@ void	IPauseOptionsComponent::Update( float elapsed_time [[maybe_unused]], const 
 		auto	element = mElements.GetSelectedElement();
 		if( element != NULL )
 		{
-			if( new_buttons & PSP_CTRL_LEFT )
+			if( pressed & PSP_CTRL_LEFT )
 			{
 				element->OnPrevious();
 			}
-			if( new_buttons & PSP_CTRL_RIGHT )
+			if( pressed & PSP_CTRL_RIGHT )
 			{
 				element->OnNext();
 			}
-			if( new_buttons & (PSP_CTRL_CROSS|PSP_CTRL_START) )
+			if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
 			{
 				element->OnSelected();
 			}
@@ -172,7 +177,9 @@ void	IPauseOptionsComponent::Update( float elapsed_time [[maybe_unused]], const 
 
 void	IPauseOptionsComponent::Render()
 {
-	mElements.Draw( mpContext, UITheme::kMarginX, SCREEN_WIDTH - UITheme::kMarginX - 6 * multipler, AT_LEFT, UITheme::kContentTop );
+	const s32 width = SCREEN_WIDTH - 2 * UITheme::kMarginX;
+	mpContext->DrawText( UITheme::kMarginX, UITheme::kContentTop + UITheme::kRowH - 5 * multipler, UITheme::FitText( mpContext, g_ROM.settings.GameName, width ), UITheme::Accent() );
+	mElements.Draw( mpContext, UITheme::kMarginX, SCREEN_WIDTH - UITheme::kMarginX - 6 * multipler, AT_LEFT, UITheme::kContentTop + UITheme::kRowH + 2 * multipler );
 
 	if( auto element = mElements.GetSelectedElement(); element != nullptr )
 	{
@@ -227,8 +234,10 @@ auto onSaveStateSlotSelected = [this](const std::filesystem::path slot) { this->
 auto component = CSavestateSelectorComponent::Create(mpContext, CSavestateSelectorComponent::AT_SAVING, onSaveStateSlotSelected, g_ROM.settings.GameName.c_str());
 
 	auto screen( CUIComponentScreen::Create( mpContext, component, SAVING_TITLE_TEXT ) );
+	mStateRequested = false;
 	screen->Run();
-	(mOnResume)();
+	if( mStateRequested )
+		(mOnResume)();
 }
 
 
@@ -241,15 +250,17 @@ auto onLoadStateSlotSelected = [this](const std::filesystem::path slot) {
 auto component = CSavestateSelectorComponent::Create(mpContext, CSavestateSelectorComponent::AT_LOADING, onLoadStateSlotSelected, g_ROM.settings.GameName.c_str());
 
 	auto screen =  CUIComponentScreen::Create( mpContext, component, LOADING_TITLE_TEXT );
+	mStateRequested = false;
 	screen->Run();
-	(mOnResume)();
+	if( mStateRequested )
+		(mOnResume)();
 }
 
 
 void	IPauseOptionsComponent::OnSaveStateSlotSelected( const std::filesystem::path& filename )
 {
-	std::filesystem::remove( filename ); // Ensure that we're re-creating the file
 	CPU_RequestSaveState( filename );
+	mStateRequested = true;
 
 	gTakeScreenshot = true;
 	gTakeScreenshotSS = true;
@@ -259,6 +270,7 @@ void	IPauseOptionsComponent::OnSaveStateSlotSelected( const std::filesystem::pat
 void	IPauseOptionsComponent::OnLoadStateSlotSelected( const std::filesystem::path& filename )
 {
 	CPU_RequestLoadState( filename );
+	mStateRequested = true;
 }
 
 

@@ -25,6 +25,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Core/CPU.h"
 #include "Core/Memory.h"
 #include "Core/ROM.h"
+#include "Core/RSP_HLE.h"
 #include "Debug/DBGConsole.h"
 #include "Debug/Dump.h"
 #include "Graphics/GraphicsContext.h"
@@ -48,6 +49,12 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "uCodes/Ucode.h"
 
 #include "Utility/Profiler.h"
+#include "Utility/GfxProfile.h"
+
+#include <glm/gtc/type_ptr.hpp>
+#ifdef DAEDALUS_PSP_USE_VFPU
+#include "SysPSP/Math/Math.h"
+#endif
 
 
 
@@ -194,6 +201,7 @@ static SImageDescriptor g_DI = { G_IM_FMT_RGBA, G_IM_SIZ_16b, 1, 0 };
 
 const MicroCodeInstruction *gUcodeFunc = gNormalInstruction[ GBI_0 ];
 static const char ** gUcodeName = gNormalInstructionName[ GBI_0 ];
+u32 gUcodeVersion = GBI_0;
 
 bool gFrameskipActive = false;
 
@@ -227,7 +235,8 @@ static inline bool IsVertexInfoValid(u32 address, u32 size, u32 v0, u32 n)
 		return false;
 	}
 #endif
-	if ((n + v0) > kMaxN64Vertices) 
+	// v0 is computed as (end - n) by some ucodes and can wrap, so check it on its own too
+	if (v0 > kMaxN64Vertices || n > kMaxN64Vertices - v0) 
 	{
 		DAEDALUS_ERROR("VertexInfo: Vertex index is out of bounds (%d)", (n + v0));
 		return false;
@@ -285,6 +294,18 @@ static void DLParser_SuspendAt( u32 address, u32 cmd0, u32 cmd1 )
 	gDlistStack.address[gDlistStackPointer] = address;	// re-fetch this command on resume
 }
 
+// The same for a command that waits until the CPU changes a signal in SP_STATUS
+static u32	gDLSignalMask = 0;			// 0: no signal
+static u32	gDLSignalValue = 0;
+static bool	gDLSignalResumed = false;
+
+static void DLParser_SuspendForSignal( u32 mask, u32 value )
+{
+	DLParser_SuspendAt( gDlistStack.address[gDlistStackPointer] - 8, 0, 0 );
+	gDLSignalMask = mask;
+	gDLSignalValue = value;
+}
+
 inline void DLParser_PopDL()
 {
 	DL_PF("    Returning from DisplayList: level=%d", gDlistStackPointer+1);
@@ -330,6 +351,11 @@ extern u32 uViHeight;
 #include "uCodes/Ucode_Beta.h"
 #include "uCodes/Ucode_Sprite2D.h"
 #include "uCodes/Ucode_S2DEX.h"
+#include "uCodes/Ucode_F5Indi.h"
+#include "uCodes/Ucode_T3D.h"
+#include "uCodes/Ucode_ZSort.h"
+#include "uCodes/Ucode_ZSortBOSS.h"
+#include "uCodes/Ucode_F5Rogue.h"
 
 //////////////////////////////////////////////////////////
 //////////////////////////////////////////////////////////
@@ -407,6 +433,7 @@ bool DLParser_Initialise()
 	// Init with Fast 3D ucode incase of a failure to start the ucode detection
 	gUcodeFunc = gNormalInstruction[ GBI_0 ];
 	gUcodeName = gNormalInstructionName[ GBI_0 ];
+	gUcodeVersion = GBI_0;
 
 	//Clear pointers in TMEM block //Corn
 	#ifdef DAEDALUS_ACCURATE_TMEM
@@ -435,6 +462,7 @@ void DLParser_InitMicrocode( u32 code_base, u32 code_size, u32 data_base, u32 da
 	const UcodeInfo& ucode_info( GBIMicrocode_DetectVersion(code_base, code_size, data_base, data_size) );
 	gUcodeFunc = ucode_info.func;
 	gUcodeName = ucode_info.name;
+	gUcodeVersion = ucode_info.ucode_version;
 }
 
 //*****************************************************************************
@@ -481,6 +509,7 @@ static u32 DLParser_ProcessDList(u32 instruction_limit)
 
 		PROFILE_DL_CMD( command.inst.cmd );
 
+		GFX_COUNT( GFXN_COMMANDS, 1 );
 		gUcodeFunc[ command.inst.cmd ]( command );
 
 		DL_END_INSTR();
@@ -541,6 +570,8 @@ u32 DLParser_Process(u32 instruction_limit, DLDebugOutput * debug_output)
 	// Update Screen only when something is drawn, otherwise several games ex Army Men will flash or shake.
 	if( g_ROM.GameHacks != CHAMELEON_TWIST_2 ) gGraphicsPlugin->UpdateScreen();
 
+	GFX_LIST_SCOPE();	// Everything below, so without UpdateScreen (flip, benchmark log)
+
 	OSTask * pTask = (OSTask *)(g_pu8SpMemBase + 0x0FC0);
 	u32 code_base = (u32)pTask->t.ucode & 0x1fffffff;
 	//u32 code_size = pTask->t.ucode_size; // Conker sets this to 0..
@@ -563,6 +594,8 @@ u32 DLParser_Process(u32 instruction_limit, DLDebugOutput * debug_output)
 
 	// Initialise stack (a new task replaces any list still waiting at a self-branch)
 	gDLSuspended = false;
+	gDLSignalMask = 0;
+	gDLSignalResumed = false;
 	gDlistStackPointer=0;
 	gDlistStack.address[0] = (u32)pTask->t.data_ptr;
 	gDlistStack.limit = -1;
@@ -582,16 +615,29 @@ u32 DLParser_Process(u32 instruction_limit, DLDebugOutput * debug_output)
 
 	u32 count = 0;
 
-	if(!gFrameskipActive)
+	if(!gFrameskipActive || gUcodeVersion == GBI_ZSORTBOSS)	// That one also does the sound and what the CPU waits for
 	{
 		gRenderer->SetVIScales();
+		gRenderer->UpdateScreenImages();
 		gRenderer->ResetMatrices(stack_size);
 		gRenderer->Reset();
 		gRenderer->BeginScene();
 #ifdef DAEDALUS_AUTOLOAD
 		extern u32 gAutoloadDPIntrs; const u32 dp_before = gAutoloadDPIntrs;
 #endif
-		count = DLParser_ProcessDList(instruction_limit);
+		const bool f5_task = (gUcodeVersion == GBI_F5INDI);
+		if (f5_task)
+			DLParser_F5Indi_BeginTask(data_base, data_size);
+		else if (gUcodeVersion == GBI_RS)
+			F5R_BeginTask();
+		else if (gUcodeVersion == GBI_ZSORTBOSS)
+			DLParser_ZSortBOSS_BeginTask( (u32)pTask->t.yield_data_ptr );
+		if (gUcodeVersion == GBI_T3D)
+			count = DLParser_Turbo3D_Process( (u32)pTask->t.data_ptr );
+		else
+			count = DLParser_ProcessDList(instruction_limit);
+		if (f5_task)
+			DLParser_F5Indi_EndTask();
 		gRenderer->EndScene();
 #ifdef DAEDALUS_AUTOLOAD
 		{	// a list that ends without FullSync raises no DP interrupt: note how it ended
@@ -641,13 +687,24 @@ bool DLParser_IsSuspended()
 	return gDLSuspended;
 }
 
+bool DLParser_IsWaitingForSignal()
+{
+	return gDLSuspended && gDLSignalMask != 0;
+}
+
+bool DLParser_HasSignal()
+{
+	return ( Memory_SP_GetRegister( SP_STATUS_REG ) & gDLSignalMask ) == gDLSignalValue;
+}
+
 // Called once per VI while a list is suspended. Returns true when the list has run to the end.
 bool DLParser_ResumeIfReleased()
 {
 	if( !gDLSuspended )
 		return true;
 	const u32 * cmd = reinterpret_cast<const u32 *>( g_pu8RamBase + gDLSuspendAddress );
-	const bool released = cmd[0] != gDLSuspendCmd0 || cmd[1] != gDLSuspendCmd1;
+	const bool signal = gDLSignalMask != 0;
+	const bool released = signal ? DLParser_HasSignal() : cmd[0] != gDLSuspendCmd0 || cmd[1] != gDLSuspendCmd1;
 	if( !released )
 	{
 		if( ++gDLSuspendVIs < kDLSuspendMaxVIs )
@@ -657,9 +714,13 @@ bool DLParser_ResumeIfReleased()
 		DLParser_PopDL();
 	}
 	gDLSuspended = false;
+	gDLSignalMask = 0;
+	gDLSignalResumed = signal;
 	if( gDlistStackPointer >= 0 )
 	{
 		gRenderer->BeginScene();
+		if( signal )	// BeginScene opened the whole screen
+			gRenderer->SetScissor( scissors.left, scissors.top, scissors.right, scissors.bottom );
 		DLParser_ProcessDList( kUnlimitedInstructionCount );
 		gRenderer->EndScene();
 	}
@@ -677,8 +738,17 @@ void MatrixFromN64FixedPoint( glm::mat4 & mat, u32 address )
 	if( !IsAddressValid(address, 64, "MatrixFromN64FixedPoint") )
 		return;
 
-	const f32 fRecip = 1.0f / 65536.0f;
 	const N64mat *Imat = (N64mat *)( g_pu8RamBase + address );
+
+#ifdef DAEDALUS_PSP_USE_VFPU
+	if( ((uintptr_t)Imat & 3) == 0 && ((uintptr_t)&mat & 15) == 0 )
+	{
+		vfpu_MtxFromN64( glm::value_ptr( mat ), Imat );
+		return;
+	}
+#endif
+
+	const f32 fRecip = 1.0f / 65536.0f;
 
 	for (u32 i = 0; i < 4; i++)
 	{
@@ -966,6 +1036,65 @@ void DLParser_LoadTLut( MicroCodeCommand command )
 }
 
 //*****************************************************************************
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+// The screen used as an image. N64 RAM never gets the picture we draw, so a game that draws a view into one
+// buffer and copies it from there (Mario Golf: the course is drawn once, then copied every frame) would copy
+// old memory. Save the PSP's picture when such an image is first read, and copy from that.
+// Only copies without scaling; returns false if this isn't one.
+//*****************************************************************************
+static bool DLParser_CopyFromScreenImage( const RDP_TexRect & tex_rect, s32 dsdx, s32 dtdy, const glm::vec2 & xy0, const glm::vec2 & xy1 )
+{
+	const u32 screen_image = gRenderer->GetScreenImage();
+	const u32 saved_image = gRenderer->GetSavedImage();
+	const u32 previous_image = gRenderer->GetPreviousImage();
+
+	// Plain copies, or tinted with the primitive colour without blending (a darkened pause background)
+	const bool tinted = gRDPOtherMode.cycle_type == CYCLE_1CYCLE && !gRDPOtherMode.force_bl && gRenderer->GetMux() == 0x0011fe23fffff7fbULL;
+	if( ( gRDPOtherMode.cycle_type != CYCLE_COPY && !tinted ) || dsdx != 1024 || dtdy != 1024 || g_CI.Size != G_IM_SIZ_16b )
+		return false;
+
+	const TextureInfo & ti = gRDPStateManager.GetUpdatedTextureDescriptor( tex_rect.tile_idx );
+	const u32 pitch = g_CI.Width * 2;	// all of the game's screen buffers have the same width
+	if( ti.GetFormat() != G_IM_FMT_RGBA || ti.GetSize() != G_IM_SIZ_16b || ti.GetPitch() != pitch )
+		return false;
+
+	const u32 size = pitch * uViHeight;
+	const u32 address = ti.GetLoadAddress();
+	u32 offset;
+	if( address - g_CI.Address < size )
+	{
+		return false;	// from the image itself
+	}
+	else if( saved_image != BaseRenderer::kNoImage && address - saved_image < size )
+	{
+		offset = address - saved_image;
+	}
+	else if( screen_image != BaseRenderer::kNoImage && address - screen_image < size )
+	{
+		offset = address - screen_image;
+		if( !gRenderer->SaveScreenImage( false ) )
+			return false;
+	}
+	else if( previous_image != BaseRenderer::kNoImage && address - previous_image < size )
+	{
+		// The last finished picture (Mario Golf's pause menu)
+		offset = address - previous_image;
+		if( !gRenderer->SaveScreenImage( true ) )
+			return false;
+	}
+	else
+	{
+		return false;
+	}
+
+	const RDP_TileSize & tile_size = gRDPStateManager.GetTileSize( tex_rect.tile_idx );
+	const glm::vec2 src( ( offset % pitch ) / 2 + tex_rect.s / 32.0f - tile_size.left / 4.0f,
+						 offset / pitch         + tex_rect.t / 32.0f - tile_size.top  / 4.0f );
+	gRenderer->DrawSavedImage( src, xy0, xy1, tinted );
+	return true;
+}
+
+//*****************************************************************************
 //
 //*****************************************************************************
 void DLParser_TexRect( MicroCodeCommand command )
@@ -1002,6 +1131,12 @@ void DLParser_TexRect( MicroCodeCommand command )
 	// Fixes black box in SSB when moving far way from the screen and offscreen in Conker
 	if (g_DI.Address == g_CI.Address || g_CI.Format != G_IM_FMT_RGBA)
 	{
+		if( gRDPOtherMode.cycle_type == CYCLE_COPY && g_DI.Address == g_CI.Address )
+		{
+			const TextureInfo & ti = gRDPStateManager.GetUpdatedTextureDescriptor( tex_rect.tile_idx );
+			if( ti.GetSize() == G_IM_SIZ_16b && ti.GetPitch() == g_CI.Width * 2 )
+				gRenderer->CopyDepthImage( ti.GetLoadAddress(), g_CI.Width * 2 * uViHeight );
+		}
 		DL_PF("    Ignoring Texrect");
 		return;
 	}
@@ -1050,6 +1185,9 @@ void DLParser_TexRect( MicroCodeCommand command )
 
 	DL_PF("    Screen(%.1f,%.1f) -> (%.1f,%.1f) Tile[%d]", xy0.x, xy0.y, xy1.x, xy1.y, tex_rect.tile_idx);
 	DL_PF("    Tex:(%#5.3f,%#5.3f) -> (%#5.3f,%#5.3f) (DSDX:%#5f DTDY:%#5f)", rect_s0/32.f, rect_t0/32.f, rect_s1/32.f, rect_t1/32.f, rect_dsdx/1024.f, rect_dtdy/1024.f);
+
+	if( DLParser_CopyFromScreenImage( tex_rect, rect_dsdx, rect_dtdy, xy0, xy1 ) )
+		return;
 
 	gRenderer->TexRect( tex_rect.tile_idx, xy0, xy1, st0, st1 );
 }
@@ -1164,6 +1302,7 @@ void DLParser_FillRect( MicroCodeCommand command )
 	if (g_DI.Address == g_CI.Address)
 	{
 		CGraphicsContext::Get()->ClearZBuffer();
+		gRenderer->NoteDepthCleared();
 
 #ifdef DAEDALUS_PSP
 		if(gClearDepthFrameBuffer)
@@ -1217,7 +1356,7 @@ void DLParser_FillRect( MicroCodeCommand command )
 			}
 
 			// Clear the screen if its just a large rectangle
-			if( (x1 - x0) == uViWidth && (y1 - y0) == uViHeight )
+			if( (x1 - x0) == uViWidth && (y1 - y0) == uViHeight && !gRenderer->IsDrawingSkipped() )
 			{
 				CGraphicsContext::Get()->ClearColBuffer( colour );
 				DL_PF("    Clearing Colour Buffer");
@@ -1242,6 +1381,7 @@ void DLParser_FillRect( MicroCodeCommand command )
 void DLParser_SetZImg( MicroCodeCommand command )
 {
 	g_DI.Address = RDPSegAddr(command.inst.cmd1);
+	gRenderer->SetDepthImage( g_DI.Address );
 	DL_PF("    ZImg Adr[0x%08x]", g_DI.Address);
 }
 
@@ -1255,6 +1395,11 @@ void DLParser_SetCImg( MicroCodeCommand command )
 	g_CI.Width  = command.img.width + 1;
 	g_CI.Address = RDPSegAddr(command.img.addr);
 	//g_CI.Bpl		= g_CI.Width << g_CI.Size >> 1;
+
+	gGraphicsPlugin->DrawImageChanged( gRenderer->GetScreenImage(), g_CI.Address, ( g_CI.Width << g_CI.Size >> 1 ) * 240 );
+
+	// An image less than half as wide as the screen buffers can't be shown: it is a texture the game makes
+	gRenderer->SetDrawImage( g_CI.Address, g_CI.Width * 2 < ( Memory_VI_GetRegister( VI_WIDTH_REG ) & 0xFFF ) );
 
 	DL_PF("    CImg Adr[0x%08x] Format[%s] Size[%s] Width[%d]", g_CI.Address, gFormatNames[ g_CI.Format ], gSizeNames[ g_CI.Size ], g_CI.Width);
 #ifdef DAEDALUS_AUTOLOAD

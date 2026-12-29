@@ -65,6 +65,9 @@ class CNativeTexture
 		inline const void *				GetPalette() const				{ return mpPalette; }
 		inline const void *				GetData() const					{ return mpData; }
 		inline void *					GetData()						{ return mpData; }
+#ifdef DAEDALUS_PSP
+		inline bool						IsSwizzled() const				{ return mIsSwizzled; }
+#endif
 
 #if defined(DAEDALUS_CTR)
 		inline GLuint					GetTextureId() const				{ return mTextureId; }

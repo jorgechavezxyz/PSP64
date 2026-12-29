@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 
+#include "HLEGraphics/DLParser.h"
 #include "Base/Types.h"
 #include "Utility/BenchTimers.h"
 #include <cstring> 
@@ -289,15 +290,79 @@ static bool RSP_HLE_VideoUcode(OSTask * task)
 }
 
 void RSP_HLE_Reset()
-{}
+{
+	RSP_HLE_FinishAudio();
+}
+
+static void RSP_HLE_ScheduleSPEvent(u32 delay)
+{
+	for (u32 i = 0; i < gCPUState.NumEvents; ++i)
+		if (gCPUState.Events[i].mEventType == CPU_EVENT_SP)
+			return;
+	CPU_AddEvent(delay, CPU_EVENT_SP);
+}
+
+// An audio task running asynchronously (PSP Media Engine) is reported done once it finished.
+static const u32 kAudioPollCycles = 2000;
+static bool gAudioTaskPending = false;
+
+void RSP_HLE_FinishAudio()
+{
+	if (!gAudioTaskPending)
+		return;
+	gAudioTaskPending = false;
+	if (gAudioPlugin != nullptr)
+		gAudioPlugin->FinishTask();
+}
+
+void RSP_HLE_InterruptSoon()
+{
+	RSP_HLE_ScheduleSPEvent(1000);
+}
+
+void RSP_HLE_SPEvent()
+{
+	if (DLParser_IsWaitingForSignal())
+	{
+		Memory_MI_SetRegisterBits(MI_INTR_REG, MI_INTR_SP);
+		R4300_Interrupt_UpdateCause3();
+		return;
+	}
+	if (gAudioTaskPending)
+	{
+		if (gAudioPlugin != nullptr && gAudioPlugin->IsTaskRunning())
+		{
+			RSP_HLE_ScheduleSPEvent(kAudioPollCycles);
+			return;
+		}
+		RSP_HLE_FinishAudio();
+	}
+	RSP_HLE_Finished(SP_STATUS_TASKDONE|SP_STATUS_BROKE|SP_STATUS_HALT);
+}
+
+// Nothing times the RDP here, so count a typical load for each graphics task: 1/120 s of its 62.5 MHz clock,
+// part of it busy. Games clear these 24-bit counters, read them after the task and divide by DPC_CLOCK:
+// with zeros they stop on 0/0 (ECW Hardcore Revolution, NBA Jam 99).
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+static void RSP_HLE_CountRDPClocks()
+{
+	static const u32 kClocks = 62500000 / 120;
+	Memory_DPC_SetRegister( DPC_CLOCK_REG,		( Memory_DPC_GetRegister( DPC_CLOCK_REG )		+ kClocks ) & 0xFFFFFF );
+	Memory_DPC_SetRegister( DPC_BUFBUSY_REG,	( Memory_DPC_GetRegister( DPC_BUFBUSY_REG )		+ kClocks * 3 / 4 ) & 0xFFFFFF );
+	Memory_DPC_SetRegister( DPC_PIPEBUSY_REG,	( Memory_DPC_GetRegister( DPC_PIPEBUSY_REG )	+ kClocks / 2 ) & 0xFFFFFF );
+	Memory_DPC_SetRegister( DPC_TMEM_REG,		( Memory_DPC_GetRegister( DPC_TMEM_REG )		+ kClocks / 8 ) & 0xFFFFFF );
+}
 
 // Once per VI: continue a graphics task whose display list waits for the CPU.
 // Copyright (C) 2026 jorgechavezxyz (PSP64)
 void RSP_HLE_PollSuspended()
 {
+	const bool signal = DLParser_IsWaitingForSignal();
 	if( !DLParser_IsSuspended() || !DLParser_ResumeIfReleased() )
 		return;
-	Memory_MI_SetRegisterBits( MI_INTR_REG, MI_INTR_DP );
+	RSP_HLE_CountRDPClocks();
+	if( !signal )
+		Memory_MI_SetRegisterBits( MI_INTR_REG, MI_INTR_DP );
 	R4300_Interrupt_UpdateCause3();
 	RSP_HLE_Finished( SP_STATUS_TASKDONE|SP_STATUS_BROKE|SP_STATUS_HALT );
 }
@@ -317,6 +382,9 @@ void RSP_HLE_ProcessTask()
 		fclose( f );
 	}
 	#endif
+
+	// The previous audio task must be finished before the RSP takes another one.
+	RSP_HLE_FinishAudio();
 
 	// non task
 	if(pTask->t.ucode_boot_size > 0x1000)
@@ -348,6 +416,7 @@ void RSP_HLE_ProcessTask()
 					result = PR_STARTED;	// RSP stays busy until the list is released (see RSP_HLE_PollSuspended)
 					break;
 				}
+				RSP_HLE_CountRDPClocks();
 				// HLE runs the whole list at once, so its FullSync raised DP before the task's SP interrupt
 				// (1000 cycles out). On hardware the RDP finishes after the RSP, and schedulers such as
 				// Resident Evil 2's wait forever if DP arrives first. Like mupen64plus do_sp_task, move
@@ -369,6 +438,13 @@ void RSP_HLE_ProcessTask()
 
 		case M_AUDTASK:
 			{ BENCH_SCOPE( BENCH_AUDIO ); result = RSP_HLE_Audio(); }
+			if (result == PR_STARTED)
+			{
+				// Same minimum busy time as a synchronous audio task (4000 cycles), then poll.
+				gAudioTaskPending = true;
+				RSP_HLE_ScheduleSPEvent(4000);
+				return;
+			}
 			break;
 
 		case M_VIDTASK:

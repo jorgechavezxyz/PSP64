@@ -119,6 +119,8 @@ class CAssemblyWriterPSP
 		void				SRAV( EPspReg rd, EPspReg rs, EPspReg rt );
 
 		void				MFLO( EPspReg rd );
+		void				MTLO( EPspReg rs );
+		void				MTHI( EPspReg rs );
 		void				MFHI( EPspReg rd );
 		void				MULT( EPspReg rs, EPspReg rt );
 		void				MULTU( EPspReg rs, EPspReg rt );
@@ -156,12 +158,18 @@ class CAssemblyWriterPSP
 		void				NEG_S( EPspFloatReg fd, EPspFloatReg fs );
 
 		void				TRUNC_W_S( EPspFloatReg fd, EPspFloatReg fs );
+		void				CEIL_W_S( EPspFloatReg fd, EPspFloatReg fs );
 		void				FLOOR_W_S( EPspFloatReg fd, EPspFloatReg fs );
 		void				CVT_W_S( EPspFloatReg fd, EPspFloatReg fs );
 
 		void				CMP_S( EPspFloatReg fs, ECop1OpFunction	cmp_op, EPspFloatReg ft );
 
 		void				CVT_S_W( EPspFloatReg fd, EPspFloatReg fs );
+
+		void				MOVZ( EPspReg rd, EPspReg rs, EPspReg rt );		// if( rt == 0 ) rd = rs
+
+		CJumpLocation		FillDelaySlot( CJumpLocation branch );
+		static bool			HasDelaySlot( u32 op );
 
 		CJumpLocation		BranchCop1( ECop1BCOp bc_op, CCodeLabel target, bool insert_delay );
 		CJumpLocation		BC1F( CCodeLabel target, bool insert_delay );

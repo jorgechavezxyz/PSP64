@@ -31,6 +31,10 @@ class COutputStream;
 
 const std::array<std::filesystem::path, 9> valid_extensions = {".v64", ".z64", ".n64", ".rom", ".bin", ".jap", ".pal", ".usa", ".zip"};
 
+// True if the extension is one of valid_extensions, in upper or lower case. The PSP's Memory Stick
+// driver reports short all-lowercase names (sm64.z64) in capitals (SM64.Z64).
+bool ROM_HasValidExtension( const std::filesystem::path & filename );
+
 class ROMFile
 {
 public:

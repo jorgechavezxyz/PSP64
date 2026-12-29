@@ -1,5 +1,6 @@
 add_library(Utility_PSP OBJECT 
                                 AtomicPrimitives.S 
+                                AutoTest.cpp 
                                 BatteryPSP.cpp 
                                 DebugMemory.cpp 
                                 # DisableFPUExceptions.S 

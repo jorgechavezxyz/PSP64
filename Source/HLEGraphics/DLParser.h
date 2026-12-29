@@ -35,5 +35,8 @@ u32 DLParser_Process(u32 instruction_limit = kUnlimitedInstructionCount, DLDebug
 // A display list can wait at a self-branch until the CPU rewrites it (PSP64).
 bool DLParser_IsSuspended();
 bool DLParser_ResumeIfReleased();
+// It can also wait for a signal in SP_STATUS (World Driver Championship).
+bool DLParser_IsWaitingForSignal();
+bool DLParser_HasSignal();
 
 #endif // HLEGRAPHICS_DLPARSER_H_

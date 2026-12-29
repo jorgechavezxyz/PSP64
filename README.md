@@ -1,6 +1,6 @@
 # PSP64 1.0.0
 
-PSP64 is a Nintendo 64 emulator for PSP, based on DaedalusX64 and maintained by jorgechavezxyz. This is the first release line under the PSP64 name. The rebrand candidate is still undergoing emulator regression checks; the published v12 build remains the latest released package until those checks and the PSP 3000 review are complete.
+PSP64 is a Nintendo 64 emulator for PSP, based on DaedalusX64 and maintained by jorgechavezxyz. This is the first release line under the PSP64 name. Current version: 1.0.0 RC3, a pre-release. See [CHANGELOG.md](CHANGELOG.md) and [KNOWN_ISSUES.md](KNOWN_ISSUES.md).
 
 Copyright (C) 2026 jorgechavezxyz
 
@@ -41,8 +41,8 @@ The PSP install tree is `install-psp64/PSP64`. Internal CPU, graphics and emulat
 
 `Tools/regress.sh <eboot-a> <eboot-b> <outdir>` runs paired PPSSPP interpreter checks (A and B of each game side by side, 4 emulators at once, private folders and settings) and writes `report.md`. Add `--quick` for the 5-game, 30-second tier used on every change; the full 15-game suite runs before a change lands. ROMs come from local `ppsspp-run/DaedalusX64/{Roms,Lib}` files. The v12 test control is `../results/baselines/v12-shotlog-2026-12-03/`; the v12 release EBOOT and original v12 test EBOOT remain unchanged. See CONTRIBUTING.md for details. **The full Phase 0 gate is incomplete:** JPCSP recompiler, CPU-test and scripted UI reference checks are reported NOT RUN and the script exits nonzero until they are integrated and pass.
 
-PPSSPP cannot run Daedalus's dynarec, so recompiler changes require JPCSP or PSP hardware. No emulator results should be treated as real PSP verification.
+PPSSPP runs the recompiler since 2026-12-03. No emulator results should be treated as real PSP verification.
 
 ## Current hardware status
 
-The PSP64 rebrand and its new artwork have not yet been tested on hardware. Before a release, verify startup, menus, five minutes of play in three games, save-state save/load, synchronous and asynchronous audio, and the battery/clock header on a PSP 3000.
+Development versions up to test7 (2026-12-24) ran on a real PSP. RC3 has later changes that were only checked in PPSSPP. Before a release, verify startup, menus, five minutes of play in three games, save-state save/load, synchronous and asynchronous audio, and the battery/clock header on a PSP 3000.

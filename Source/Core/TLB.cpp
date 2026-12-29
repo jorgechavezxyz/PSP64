@@ -20,6 +20,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "Base/Types.h"
 #include "Core/CPU.h"
+#include "Core/Memory.h"
 #include "Core/TLB.h"
 #include "Debug/DebugLog.h"
 #include "Debug/DBGConsole.h"
@@ -27,6 +28,46 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 // ALIGNED_GLOBAL(TLBEntry, g_TLBs[32], CACHE_ALIGN);
 alignas(CACHE_ALIGN) std::array<TLBEntry, 32> g_TLBs;
+
+// Never equal to a page that uses entry i
+static inline u32	NoPage( u32 i )		{ return ( i ^ 1 ) << 12; }
+
+struct STLBRecentTable
+{
+	static void Clear()
+	{
+		for( u32 i = 0; i < NUM_TLB_RECENT; ++i )	gTLBRecentRead[i].Page = gTLBRecentWrite[i].Page = NoPage( i );
+	}
+	STLBRecentTable()	{ Clear(); }
+};
+alignas(8) STLBRecent gTLBRecentRead[ NUM_TLB_RECENT ];
+alignas(8) STLBRecent gTLBRecentWrite[ NUM_TLB_RECENT ];
+static STLBRecentTable gTLBRecentInit;
+
+static inline void	RememberTranslation( STLBRecent * p_table, const TLBEntry & tlb, u32 address, u32 physical )
+{
+	if( !tlb.g )	return;
+	STLBRecent & recent( p_table[ ( address >> 12 ) & ( NUM_TLB_RECENT - 1 ) ] );
+	recent.Page = address & ~0xFFFu;
+	recent.Offset = reinterpret_cast< uintptr_t >( g_pu8RamBase ) + ( physical & 0x007FFFFF ) - address;
+}
+
+void TLBEntry::ForgetTranslations() const
+{
+	const u32	pages( ( mask + 1 ) >> 12 );
+	if( pages > NUM_TLB_RECENT )
+	{
+		STLBRecentTable::Clear();
+		return;
+	}
+	const u32	first( addrcheck >> 12 );
+	for( u32 page = first; page < first + pages; ++page )
+	{
+		const u32 i( page & ( NUM_TLB_RECENT - 1 ) );
+		if( gTLBRecentRead[i].Page == page << 12 )	gTLBRecentRead[i].Page = NoPage( i );
+		if( gTLBRecentWrite[i].Page == page << 12 )	gTLBRecentWrite[i].Page = NoPage( i );
+	}
+}
 
 void TLBEntry::UpdateValue(u32 _pagemask, u32 _hi, u32 _pfno, u32 _pfne)
 {
@@ -36,6 +77,8 @@ void TLBEntry::UpdateValue(u32 _pagemask, u32 _hi, u32 _pfno, u32 _pfne)
 
 	// TLB[INDEX] <- PageMask || (EntryHi AND NOT PageMask) || EntryLo1 || EntryLo0
 	DPF( DEBUG_TLB, "PAGEMASK: 0x%08x ENTRYHI: 0x%08x. ENTRYLO1: 0x%08x. ENTRYLO0: 0x%08x", _pagemask, _hi, _pfno, _pfne);
+
+	if( mask != 0 )	ForgetTranslations();		// Of what this entry mapped until now. Not set yet at the start
 
 	pagemask = _pagemask;
 	hi = _hi;
@@ -51,6 +94,7 @@ void TLBEntry::UpdateValue(u32 _pagemask, u32 _hi, u32 _pfno, u32 _pfne)
 	vpn2mask =  vpnmask>>1;
 
 	addrcheck= hi & vpnmask;
+	ForgetTranslations();
 
 	pfnehi = ((pfne<<TLBLO_PFNSHIFT) & vpn2mask);
 	pfnohi = ((pfno<<TLBLO_PFNSHIFT) & vpn2mask);
@@ -167,12 +211,20 @@ u32 TLBEntry::Translate(u32 address, bool& missing)
 		if (address & tlb.checkbit)
 		{
 			if( (tlb.pfno & TLBLO_V) != 0 )
-				return  tlb.pfnohi | (address & tlb.mask2);
+			{
+				const u32 physical = tlb.pfnohi | (address & tlb.mask2);
+				if( physical != 0 )	RememberTranslation( gTLBRecentRead, tlb, address, physical );
+				return physical;
+			}
 		}
 		else
 		{
 			if( (tlb.pfne & TLBLO_V) != 0 )
-				return tlb.pfnehi | (address & tlb.mask2);
+			{
+				const u32 physical = tlb.pfnehi | (address & tlb.mask2);
+				if( physical != 0 )	RememberTranslation( gTLBRecentRead, tlb, address, physical );
+				return physical;
+			}
 		}
 
 		// Throw TLB Invalid exception
@@ -209,5 +261,7 @@ u32 TLBEntry::TranslateWrite(u32 address, bool& missing, bool& not_dirty)
 		not_dirty = true;
 		return 0;
 	}
-	return ((address & tlb.checkbit) ? tlb.pfnohi : tlb.pfnehi) | (address & tlb.mask2);
+	const u32 physical = ((address & tlb.checkbit) ? tlb.pfnohi : tlb.pfnehi) | (address & tlb.mask2);
+	if( physical != 0 )	RememberTranslation( gTLBRecentWrite, tlb, address, physical );
+	return physical;
 }

@@ -43,7 +43,23 @@ public:
   virtual u32 ReadLength() = 0;
   virtual EProcessResult ProcessAList() = 0;
 
+  // A task ProcessAList started asynchronously (PR_STARTED, PSP Media Engine) is still running.
+  virtual bool IsTaskRunning() { return false; }
+  // Waits for that task and makes its results visible to the CPU.
+  virtual void FinishTask() {}
+
 };
+
+#if defined(DAEDALUS_PSP) && defined(DAEDALUS_PSP_USE_ME)
+// Asynchronous audio needs the Media Engine; without it the main CPU does the work.
+enum EMediaEngineState {
+  MES_NOT_STARTED, // started by the first asynchronous audio task
+  MES_RUNNING,
+  MES_FAILED,
+};
+extern EMediaEngineState gMediaEngineState;
+extern const char *gMediaEngineError; // why it failed
+#endif
 
 //
 //	This needs to be defined for all targets.

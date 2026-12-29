@@ -75,6 +75,9 @@ typedef struct _PatchSymbol
 	PatchSignature *	Signatures; // Crossrefs for this code (Function symbols only)
 
 	PatchFunction 		Function;	// The installed patch Emulated function call (Function symbols only)
+
+	u32					Hash;		// Of the original code
+	bool				Installed;	// False while other code is loaded over it
 } PatchSymbol;
 
 typedef struct _PatchVariable
@@ -128,7 +131,7 @@ static PatchSignature	g_##name##_sig[] = {
 ///////////////////////////////////////////////////////////////
 
 #define PATCH_SYMBOL_FUNCTION(name) \
-PatchSymbol g_##name##_s = { false, 0, #name, g_##name##_sig, NULL};
+PatchSymbol g_##name##_s = { false, 0, #name, g_##name##_sig, NULL, 0, false};
 
 #define PATCH_SYMBOL_VARIABLE(name) \
 PatchVariable g_##name##_v = { false, 0, #name, false, 0, false, 0};
@@ -181,6 +184,8 @@ extern u32 gNumOfOSFunctions;
 void Patch_Reset();
 void Patch_ApplyPatches();
 void Patch_PatchAll();
+bool Patch_NeedsUpdate();			// Other code was loaded over a replaced function, or its own code is back
+bool Patch_NeedsPatchAll();		// Symbols were searched again and the replacements are not in the fragment cache yet
 
 #ifndef DAEDALUS_SILENT
 const char * Patch_GetJumpAddressName(u32 jump);

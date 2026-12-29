@@ -20,6 +20,7 @@
 #include "Ultra/ultra_gbi.h"
 
 #include "Utility/Profiler.h"
+#include "Utility/GfxProfile.h"
 
 
 //Draw normal filled triangles
@@ -36,6 +37,7 @@ BaseRenderer * gRenderer    = nullptr;
 RendererPSP  * gRendererPSP = nullptr;
 
 extern void InitBlenderMode( u32 blender );
+extern bool g32bitColorMode;
 
 #ifdef DAEDALUS_DEBUG_DISPLAYLIST
 
@@ -209,6 +211,7 @@ RendererPSP::~RendererPSP()
 {
 	delete mFillBlendStates;
 	delete mCopyBlendStates;
+	CGraphicsContext::Get()->FreeScreenImage();
 }
 
 void RendererPSP::RestoreRenderStates()
@@ -334,13 +337,18 @@ extern u32 gAutoloadRenderFlags;
 // Set by RenderUsingCurrentBlendMode: whether the colour pass that RenderFog follows used the alpha test.
 static bool gFogFirstPassAlphaTested = false;
 
+// Tile shift: 0-10 divides the coordinate by 2^n, 11-15 multiplies it by 2^(16-n)
 void RendererPSP::RenderTriangles( DaedalusVtx * p_vertices, u32 num_vertices, bool disable_zbuffer )
 {
+	GFX_SCOPE( GFX_STATE );
 	if( AUTOLOAD_RFLAG(4) && !mTnL.Flags.Zbuffer ) return;
 	if( AUTOLOAD_RFLAG(8) && mTnL.Flags.Fog ) return;
 	if( mTnL.Flags.Texture )
 	{
-		UpdateTileSnapshots( mTextureTile );
+		// The PSP has one texture unit. Some combiners put the picture in the second texture and only a
+		// faint detail pattern in the first: use the second one for those.
+		const bool use_texture1 = gRDPOtherMode.cycle_type == CYCLE_2CYCLE && IsTexture1Blend( mMux );
+		UpdateTileSnapshots( use_texture1 ? ( mTextureTile + 1 ) & 7 : mTextureTile );
 
 		const std::shared_ptr<CNativeTexture> texture = mBoundTexture[0];
 
@@ -357,6 +365,13 @@ void RendererPSP::RenderTriangles( DaedalusVtx * p_vertices, u32 num_vertices, b
 			}
 			sceGuTexOffset( -mTileTopLeft[ 0 ].s * scale_x / 4.f,
 							-mTileTopLeft[ 0 ].t * scale_y / 4.f );
+			if( use_texture1 )
+			{
+				// The texture coordinates are scaled for the first texture, this one has its own shift
+				const RDP_Tile & tile = gRDPStateManager.GetTile( mActiveTile[ 0 ] );
+				scale_x *= TileShiftScale( tile.shift_s );
+				scale_y *= TileShiftScale( tile.shift_t );
+			}
 			sceGuTexScale( scale_x, scale_y );
 		}
 		else
@@ -369,7 +384,49 @@ void RendererPSP::RenderTriangles( DaedalusVtx * p_vertices, u32 num_vertices, b
 	RenderUsingCurrentBlendMode( p_vertices, num_vertices, DRAW_MODE, GU_TRANSFORM_3D, disable_zbuffer );
 }
 
-inline void RendererPSP::RenderFog( DaedalusVtx * p_vertices, u32 num_vertices, u32 triangle_mode, u32 render_flags )
+namespace
+{
+	// The fog pass draws colour and position only.
+	struct FogVtx
+	{
+		u32		Colour;
+		u32		Position[3];
+	};
+	static_assert( sizeof( FogVtx ) == 16 );
+
+	// GE memory (sceGuGetMemory) is uncached: write it once, in order, and never read it back.
+	const FogVtx * PrepareFogVertices( const DaedalusVtx * p_vertices, u32 num_vertices, u32 fog_colour )
+	{
+		GFX_SCOPE( GFX_RECOLOUR );
+		GFX_COUNT( GFXN_FOG_DRAWS, 1 );
+		FogVtx * const p_fog = static_cast<FogVtx *>( sceGuGetMemory( num_vertices * sizeof( FogVtx ) ) );
+		u32 rgb {fog_colour & 0x00FFFFFF};
+		if( AUTOLOAD_RFLAG(64) ) rgb = 0x000000FF;
+		for( u32 i {}; i < num_vertices; ++i )
+		{
+			u32 alpha {p_vertices[i].Colour.GetColour() & 0xFF000000};
+			if( AUTOLOAD_RFLAG(32) ) alpha = 0xD6000000;
+			u32 position[3];
+			memcpy( position, &p_vertices[i].Position, sizeof( position ) );
+			p_fog[i].Colour = alpha | rgb;
+			p_fog[i].Position[0] = position[0];
+			p_fog[i].Position[1] = position[1];
+			p_fog[i].Position[2] = position[2];
+		}
+		return p_fog;
+	}
+
+	// The GE reads vertices after we have moved on, and from RAM, so cached ones need a copy.
+	DaedalusVtx * CopyForGE( const DaedalusVtx * p_vertices, u32 num_vertices )
+	{
+		GFX_SCOPE( GFX_RECOLOUR );
+		DaedalusVtx * const p_copy = static_cast<DaedalusVtx *>( sceGuGetMemory( num_vertices * sizeof( DaedalusVtx ) ) );
+		memcpy( p_copy, p_vertices, num_vertices * sizeof( DaedalusVtx ) );
+		return p_copy;
+	}
+}
+
+inline void RendererPSP::RenderFog( const void * p_vertices, u32 num_vertices, u32 triangle_mode, u32 render_flags )
 {
 	//This will render a second pass on triangles that are fog enabled to blend in the fog color as a function of depth(alpha) //Corn
 	//
@@ -396,16 +453,9 @@ inline void RendererPSP::RenderFog( DaedalusVtx * p_vertices, u32 num_vertices, 
 		// they were (so the shade colours were blended over the scene: pink/garbled tint in
 		// Majora's Mask, Yoshi's Story...) and never set the fog range on PSP (only CTR calls
 		// SetFogMinMax). Restored the original software pass.
-		u32 FogColor {mFogColour.GetColour() & 0x00FFFFFF};
-		if( AUTOLOAD_RFLAG(64) ) FogColor = 0x000000FF;
-		for(u32 i {} ; i < num_vertices ; i++)
-		{
-			u32 alpha {p_vertices[i].Colour.GetColour() & 0xFF000000};
-			if( AUTOLOAD_RFLAG(32) ) alpha = 0xD6000000;
-			p_vertices[i].Colour = (c32)(alpha | FogColor);
-		}
-
-		sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, p_vertices );
+		// PrepareFogVertices has already done the painting.
+		// No texture, so these vertices carry no texture coordinates
+		sceGuDrawArray( triangle_mode, render_flags & ~GU_TEXTURE_32BITF, num_vertices, nullptr, p_vertices );
 
 		sceGuDepthFunc(GU_GEQUAL);	//Restore default depth function
 	}
@@ -413,6 +463,8 @@ inline void RendererPSP::RenderFog( DaedalusVtx * p_vertices, u32 num_vertices, 
 
 void RendererPSP::RenderUsingCurrentBlendMode( DaedalusVtx * p_vertices, u32 num_vertices, u32 triangle_mode, u32 render_mode, bool disable_zbuffer )
 {
+	GFX_SCOPE( GFX_STATE );
+	GFX_COUNT( GFXN_DRAWS, 1 );
 	static bool	ZFightingEnabled = false;
 
 	DAEDALUS_PROFILE( "RendererPSP::RenderUsingCurrentBlendMode" );
@@ -473,7 +525,20 @@ void RendererPSP::RenderUsingCurrentBlendMode( DaedalusVtx * p_vertices, u32 num
 	//
 	if(cycle_mode < CYCLE_COPY && gRDPOtherMode.force_bl)
 	{
-		InitBlenderMode(gRDPOtherMode.blender);
+		// Copyright (C) 2026 jorgechavezxyz (PSP64)
+		// In * AFog + Mem * (1-A or 1): the fog colour's alpha says how much is drawn. Bomberman 64's flash over the whole
+		// screen uses it (0 most of the time), and the reflections on World Driver Championship's cars.
+		const u32 fog_alpha = GetFogColour().GetA();
+		const u32 blender = gRDPOtherMode.blender;
+		if( cycle_mode == CYCLE_1CYCLE && fog_alpha < 0xF0 && ( ( blender & 0xCCCC ) == 0x0440 || ( blender & 0xCCCC ) == 0x0448 ) )
+		{
+			sceGuEnable( GU_BLEND );
+			sceGuBlendFunc( GU_ADD, GU_FIX, GU_FIX, fog_alpha * 0x010101, ( blender & 0xC ) ? 0xffffff : ( 255 - fog_alpha ) * 0x010101 );
+		}
+		else
+		{
+			InitBlenderMode( blender );
+		}
 	}
 	else
 	{
@@ -566,15 +631,15 @@ void RendererPSP::RenderUsingCurrentBlendMode( DaedalusVtx * p_vertices, u32 num
 
 		if ( mTnL.Flags.Fog )
 		{
-			DaedalusVtx * p_FogVtx = static_cast<DaedalusVtx *>(sceGuGetMemory(num_vertices * sizeof(DaedalusVtx)));
-			memcpy( p_FogVtx, p_vertices, num_vertices * sizeof( DaedalusVtx ) );
-			details.ColourAdjuster.Process( p_vertices, num_vertices );
-			sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, p_vertices );
+			// With fog on, triangles arrive in cached memory (see TempVerts)
+			const FogVtx * p_FogVtx = PrepareFogVertices( p_vertices, num_vertices, mFogColour.GetColour() );
+			{ GFX_SCOPE( GFX_RECOLOUR ); details.ColourAdjuster.Process( p_vertices, num_vertices ); }
+			sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, CopyForGE( p_vertices, num_vertices ) );
 			RenderFog( p_FogVtx, num_vertices, triangle_mode, render_flags );
 		}
 		else
 		{
-			details.ColourAdjuster.Process( p_vertices, num_vertices );
+			{ GFX_SCOPE( GFX_RECOLOUR ); details.ColourAdjuster.Process( p_vertices, num_vertices ); }
 			sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, p_vertices );
 		}
 	}
@@ -589,6 +654,7 @@ void RendererPSP::RenderUsingCurrentBlendMode( DaedalusVtx * p_vertices, u32 num
 		DAEDALUS_ERROR( "Unhandled blend mode" );
 		#endif
 		sceGuDisable( GU_TEXTURE_2D );
+		if( mTnL.Flags.Fog ) p_vertices = CopyForGE( p_vertices, num_vertices );
 		sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, p_vertices );
 	}
 }
@@ -606,15 +672,10 @@ void RendererPSP::RenderUsingRenderSettings( const CBlendStates * states, Daedal
 	state.PrimitiveColour = mPrimitiveColour;
 	state.EnvironmentColour = mEnvColour;
 
-	//Avoid copying vertices twice if we already save a copy to render fog //Corn
-	DaedalusVtx * p_FogVtx( mVtx_Save );
-	if( mTnL.Flags.Fog )
+	const FogVtx * p_FogVtx = mTnL.Flags.Fog ? PrepareFogVertices( p_vertices, num_vertices, mFogColour.GetColour() ) : nullptr;
+	if( states->GetNumStates() > 1 )
 	{
-		p_FogVtx = static_cast<DaedalusVtx *>(sceGuGetMemory(num_vertices * sizeof(DaedalusVtx)));
-		memcpy( p_FogVtx, p_vertices, num_vertices * sizeof( DaedalusVtx ) );
-	}
-	else if( states->GetNumStates() > 1 )
-	{
+		GFX_SCOPE( GFX_RECOLOUR );
 		memcpy( mVtx_Save, p_vertices, num_vertices * sizeof( DaedalusVtx ) );
 	}
 
@@ -635,15 +696,18 @@ void RendererPSP::RenderUsingRenderSettings( const CBlendStates * states, Daedal
 		// TODO: this nobbles the existing diffuse colour on each pass. Need to use a second buffer...
 		if( i > 0 )
 		{
-			memcpy( p_vertices, p_FogVtx, num_vertices * sizeof( DaedalusVtx ) );
+			GFX_SCOPE( GFX_RECOLOUR );
+			memcpy( p_vertices, mVtx_Save, num_vertices * sizeof( DaedalusVtx ) );
 		}
 
 		if(out.VertexExpressionRGB != nullptr)
 		{
+			GFX_SCOPE( GFX_RECOLOUR );
 			out.VertexExpressionRGB->ApplyExpressionRGB( state );
 		}
 		if(out.VertexExpressionA != nullptr)
 		{
+			GFX_SCOPE( GFX_RECOLOUR );
 			out.VertexExpressionA->ApplyExpressionAlpha( state );
 		}
 
@@ -711,7 +775,7 @@ void RendererPSP::RenderUsingRenderSettings( const CBlendStates * states, Daedal
 
 		sceGuTexWrap( mTexWrap[texture_idx].u, mTexWrap[texture_idx].v );
 
-		sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, p_vertices );
+		sceGuDrawArray( triangle_mode, render_flags, num_vertices, nullptr, mTnL.Flags.Fog ? CopyForGE( p_vertices, num_vertices ) : p_vertices );
 
 		if ( mTnL.Flags.Fog )
 		{
@@ -720,8 +784,62 @@ void RendererPSP::RenderUsingRenderSettings( const CBlendStates * states, Daedal
 	}
 }
 
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+bool RendererPSP::SaveScreenImage( bool previous )
+{
+	mSavedImage = CGraphicsContext::Get()->SaveScreenImage( previous ) ? ( previous ? mPreviousImage : mScreenImage ) : kNoImage;
+	mSavedImageOffset = mN64ToScreenTranslate;
+	return mSavedImage != kNoImage;
+}
+
+// Copy a part of the saved picture, starting at src, to xy0 - xy1 (N64 coordinates), optionally times the primitive colour
+void RendererPSP::DrawSavedImage( const glm::vec2 & src, const glm::vec2 & xy0, const glm::vec2 & xy1, bool tinted )
+{
+	GFX_SCOPE( GFX_STATE );
+	GFX_COUNT( GFXN_DRAWS, 1 );
+	if( !CGraphicsContext::Get()->InstallScreenImage() )
+		return;
+	NoteDrawing();
+
+	glm::vec2 from0, from1, screen0, screen1;
+	ConvertN64ToScreen( src, from0 );
+	ConvertN64ToScreen( src + xy1 - xy0, from1 );
+	ConvertN64ToScreen( xy0, screen0 );
+	ConvertN64ToScreen( xy1, screen1 );
+	const glm::vec2 moved = mSavedImageOffset - mN64ToScreenTranslate;	// the rumble effect shakes the picture
+
+	// The pixels are PSP pixels already: no blending, filtering or second dithering
+	sceGuDisable( GU_DEPTH_TEST );
+	sceGuDepthMask( GL_TRUE );
+	sceGuDisable( GU_BLEND );
+	sceGuDisable( GU_ALPHA_TEST );
+	sceGuTexFunc( tinted ? GU_TFX_MODULATE : GU_TFX_REPLACE, GU_TCC_RGB );
+	if( tinted ) sceGuColor( mPrimitiveColour.GetColour() | 0xFF000000 );	// used when the vertices have no colour
+	sceGuTexFilter( GU_NEAREST, GU_NEAREST );
+	sceGuTexWrap( GU_CLAMP, GU_CLAMP );
+	if( !g32bitColorMode ) sceGuDisable( GU_DITHER );
+
+	TextureVtx * p_verts = static_cast<TextureVtx *>( sceGuGetMemory( 2 * sizeof( TextureVtx ) ) );
+	p_verts[0].t0.x  = from0.x + moved.x;
+	p_verts[0].t0.y  = from0.y + moved.y;
+	p_verts[0].pos.x = screen0.x;
+	p_verts[0].pos.y = screen0.y;
+	p_verts[0].pos.z = 0.0f;
+	p_verts[1].t0.x  = from1.x + moved.x;
+	p_verts[1].t0.y  = from1.y + moved.y;
+	p_verts[1].pos.x = screen1.x;
+	p_verts[1].pos.y = screen1.y;
+	p_verts[1].pos.z = 0.0f;
+	sceGuDrawArray( GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, 2, nullptr, p_verts );
+
+	if( !g32bitColorMode ) sceGuEnable( GU_DITHER );
+}
+
 void RendererPSP::TexRect( u32 tile_idx, const glm::vec2 & xy0, const glm::vec2 & xy1, TexCoord st0, TexCoord st1 )
 {
+	GFX_SCOPE( GFX_STATE );
+	if( mSkipDrawing ) return;
+	NoteDrawing();
 	mTnL.Flags.Fog = 0;	//For now we force fog off for textrect, normally it should be fogged when depth_source is set //Corn
 
 	UpdateTileSnapshots( tile_idx );
@@ -817,6 +935,9 @@ void RendererPSP::TexRect( u32 tile_idx, const glm::vec2 & xy0, const glm::vec2 
 
 void RendererPSP::TexRectFlip( u32 tile_idx, const glm::vec2 & xy0, const glm::vec2 & xy1, TexCoord st0, TexCoord st1 )
 {
+	GFX_SCOPE( GFX_STATE );
+	if( mSkipDrawing ) return;
+	NoteDrawing();
 	mTnL.Flags.Fog = 0;	//For now we force fog off for textrect, normally it should be fogged when depth_source is set //Corn
 
 	UpdateTileSnapshots( tile_idx );
@@ -879,7 +1000,10 @@ void RendererPSP::TexRectFlip( u32 tile_idx, const glm::vec2 & xy0, const glm::v
 
 void RendererPSP::FillRect( const glm::vec2 & xy0, const glm::vec2 & xy1, u32 color )
 {
+	GFX_SCOPE( GFX_STATE );
 	if( AUTOLOAD_RFLAG(1) ) return;
+	if( mSkipDrawing ) return;
+	NoteDrawing();
 /*
 	if ( (gRDPOtherMode._u64 & 0xffff0000) == 0x5f500000 )	//Used by Wave Racer
 	{
@@ -924,9 +1048,56 @@ void RendererPSP::FillRect( const glm::vec2 & xy0, const glm::vec2 & xy1, u32 co
 #endif
 }
 
+extern u32 uViWidth, uViHeight;
+
+// The first width x height pixels of a picture, over all of the N64's screen
+void RendererPSP::DrawWholeScreen( const u16 * pixels, u32 pitch, u32 lines, u32 width, u32 height )
+{
+	NoteDrawing();
+	SetScissor( 0, 0, uViWidth, uViHeight );		// No display list has set one yet
+	sceGuDisable( GU_DEPTH_TEST );
+	sceGuDepthMask( GL_TRUE );
+	sceGuDisable( GU_BLEND );
+	sceGuDisable( GU_ALPHA_TEST );
+	sceGuEnable( GU_TEXTURE_2D );
+	sceGuTexMode( GU_PSM_5551, 0, 0, 0 );
+	sceGuTexImage( 0, pitch, lines, pitch, pixels );
+	sceGuTexFlush();
+	sceGuTexFunc( GU_TFX_REPLACE, GU_TCC_RGB );
+	sceGuTexFilter( GU_LINEAR, GU_LINEAR );
+	sceGuTexWrap( GU_CLAMP, GU_CLAMP );
+
+	// In columns of 32 pixels: the texture cache of the PSP is slow with wide sprites
+	const f32 left = N64ToScreenX( 0.0f ), right = N64ToScreenX( f32( uViWidth ) );
+	const f32 top = N64ToScreenY( 0.0f ), bottom = N64ToScreenY( f32( uViHeight ) );
+	const f32 scale = ( right - left ) / f32( width );
+	const u32 columns = ( width + 31 ) / 32;
+	TextureVtx * p_verts = static_cast<TextureVtx *>( sceGuGetMemory( columns * 2 * sizeof( TextureVtx ) ) );
+	for( u32 i = 0; i < columns; ++i )
+	{
+		const f32 x0 = f32( i * 32 ), x1 = f32( std::min( i * 32 + 32, width ) );
+		TextureVtx * v = p_verts + i * 2;
+		v[0].t0.x  = x0;
+		v[0].t0.y  = 0.0f;
+		v[0].pos.x = left + x0 * scale;
+		v[0].pos.y = top;
+		v[0].pos.z = 0.0f;
+		v[1].t0.x  = x1;
+		v[1].t0.y  = f32( height );
+		v[1].pos.x = left + x1 * scale;
+		v[1].pos.y = bottom;
+		v[1].pos.z = 0.0f;
+	}
+	sceGuDrawArray( GU_SPRITES, GU_TEXTURE_32BITF | GU_VERTEX_32BITF | GU_TRANSFORM_2D, columns * 2, nullptr, p_verts );
+}
+
 void RendererPSP::Draw2DTexture(f32 x0, f32 y0, f32 x1, f32 y1,
 								f32 u0, f32 v0, f32 u1, f32 v1, std::shared_ptr<CNativeTexture> texture)
 {
+	GFX_SCOPE( GFX_STATE );
+	GFX_COUNT( GFXN_DRAWS, 1 );
+	if( mSkipDrawing ) return;
+	NoteDrawing();
 	texture->InstallTexture();
 	DAEDALUS_PROFILE( "RendererPSP::Draw2DTexture" );
 	TextureVtx *p_verts = (TextureVtx*)sceGuGetMemory(4*sizeof(TextureVtx));
@@ -996,6 +1167,10 @@ void RendererPSP::Draw2DTextureR(f32 x0, f32 y0, f32 x1, f32 y1,
 								 f32 x2, f32 y2, f32 x3, f32 y3,
 								 f32 s, f32 t, std::shared_ptr<CNativeTexture> texture)	// With Rotation
 {
+	GFX_SCOPE( GFX_STATE );
+	GFX_COUNT( GFXN_DRAWS, 1 );
+	if( mSkipDrawing ) return;
+	NoteDrawing();
 	texture->InstallTexture();
 	DAEDALUS_PROFILE( "RendererPSP::Draw2DTextureR" );
 	TextureVtx *p_verts = (TextureVtx*)sceGuGetMemory(4*sizeof(TextureVtx));

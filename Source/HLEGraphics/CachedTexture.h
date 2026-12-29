@@ -27,6 +27,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 extern u32 gRDPFrame;
 
+extern u32 gNumPresents;	// Finished pictures sent to the screen so far
+
 class CachedTexture
 {
 	protected:
@@ -48,7 +50,9 @@ class CachedTexture
 		friend class CTextureCache;
 		void							UpdateIfNecessary();
 		void							Reload();				// convert the RDRAM contents again now
-		bool				IsZeldaTextTexture() const;
+		bool				IsRewrittenInPlace() const;
+		bool							CanBeEvicted() const;
+		bool							RetryAllocation();
 
 		bool							Initialise();
 		bool							IsFresh() const;
@@ -62,6 +66,9 @@ class CachedTexture
 		u32								mTextureContentsHash;
 		u32								mFrameLastUpToDate;	// Frame # that this was last updated
 		u32								mFrameLastUsed;		// Frame # that this was last used
+		u32								mPresentLastUsed;	// gNumPresents when this was last used
+		u32								mFrameLastRetry;	// Frame # that an allocation was last tried again
+		bool							mOutOfMemory;		// There was no room for the texels: nothing can be drawn with this
 };
 
 

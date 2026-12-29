@@ -269,7 +269,14 @@ ROMFileCache::CacheIdx	ROMFileCache::GetCacheIndex( u32 address )
 		{
 			BENCH_SCOPE( BENCH_ROMREAD );
 			gBenchRomCacheMisses++;
-			mpROMFile->ReadChunk( chunk_info.StartOffset, p_dst, CHUNK_SIZE );
+			if( !mpROMFile->ReadChunk( chunk_info.StartOffset, p_dst, CHUNK_SIZE ) )
+			{
+				// Don't keep a bad chunk: read it again next time
+				mpChunkMap[ chunk_map_idx ] = INVALID_IDX;
+				chunk_info.StartOffset = INVALID_ADDRESS;
+				chunk_info.LastUseIdx = 0;
+				return selected_idx;
+			}
 		}
 
 		idx = selected_idx;
@@ -302,7 +309,7 @@ bool	ROMFileCache::GetChunk( u32 rom_offset, u8 ** p_p_chunk_base, u32 * p_chunk
 		u32		storage_offset( idx * CHUNK_SIZE );
 
 		*p_p_chunk_base = mpStorage + storage_offset;
-		*p_chunk_offset = chunk_info.StartOffset;
+		*p_chunk_offset = GetChunkStartAddress( rom_offset );	// StartOffset is unset after a failed read
 		*p_chunk_size = CHUNK_SIZE;					// XXXX if last chunk, adjust this?
 
 		chunk_info.LastUseIdx = ++mMRUIdx;

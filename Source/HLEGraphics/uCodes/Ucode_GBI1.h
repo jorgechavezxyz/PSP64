@@ -552,6 +552,8 @@ void DLParser_GBI1_Tri1( MicroCodeCommand command )
 template< u32 VertexStride > 
 void DLParser_GBI1_Tri1_T( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	//DAEDALUS_PROFILE( "DLParser_GBI1_Tri1_T" );
 
 	// While the next command pair is Tri1, add vertices
@@ -588,6 +590,8 @@ void DLParser_GBI1_Tri1_T( MicroCodeCommand command )
 template< u32 VertexStride > 
 void DLParser_GBI1_Tri2_T( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	//DAEDALUS_PROFILE( "DLParser_GBI1_Tri2_T" );
 
 	// While the next command pair is Tri2, add vertices
@@ -630,6 +634,8 @@ void DLParser_GBI1_Tri2_T( MicroCodeCommand command )
 template< u32 VertexStride > 
 void DLParser_GBI1_Line3D_T( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	//DAEDALUS_PROFILE( "DLParser_GBI1_Line3D_T" );
 	if( command.gbi1line3d.v3 == 0 )
 	{

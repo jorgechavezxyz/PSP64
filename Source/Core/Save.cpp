@@ -27,6 +27,10 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Debug/DBGConsole.h"
 #include "Debug/Dump.h"
 #include "Utility/Paths.h"
+#include "Utility/AtomicFile.h"
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 #include <iostream>
 #include <cstring> 
 #include <vector>
@@ -73,12 +77,22 @@ bool Save_Reset()
 	DAEDALUS_ASSERT( gSaveSize <= MemoryRegionSizes[MEM_SAVE], "Save size is larger than allocated memory");
 
 	gSaveDirty = false;
+	gMempackDirty = false;
+#ifdef DAEDALUS_AUTOTEST
+	// Tests start with blank saves every time and leave the player's alone
+	if (AutoTest_Active())
+	{
+		InitMempackContent();
+		return true;
+	}
+#endif
 	if (gSaveSize > 0)
 	{
 		std::filesystem::path saveDir = setBasePath("SaveGames");
 		std::filesystem::path romName = g_ROM.mFileName;
 		gSaveFileName = saveDir / (romName.filename().string());
 		gSaveFileName.replace_extension(ext);
+		AtomicFile_Recover(gSaveFileName);
 		std::ifstream file(gSaveFileName, std::ios::in | std::ios::binary);
 		if (file.is_open())
 		{
@@ -113,7 +127,7 @@ bool Save_Reset()
 		std::filesystem::path romName = g_ROM.mFileName;
 		gMempackFileName = saveDir / (romName.filename().string());
 		gMempackFileName.replace_extension(".mpk");
-		bool fileExists = std::filesystem::exists(gMempackFileName); 
+		AtomicFile_Recover(gMempackFileName);
 		std::fstream file(gMempackFileName, std::ios::in | std::ios::out | std::ios::binary);
 		if (!file)
 		{
@@ -125,7 +139,19 @@ bool Save_Reset()
 			{
 				DBGConsole_Msg(0, "Loading MemPack from [C%s]", gMempackFileName.string().c_str());
 				file.read(static_cast<char*>(g_pMemoryBuffers[MEM_MEMPACK]), MemoryRegionSizes[MEM_MEMPACK]);
-				gMempackDirty = false;
+				// An empty or short file (opening it for update can create one) is not a Controller Pak:
+				// format a blank one, otherwise games find no ID block and report a damaged Pak.
+				// Whole 32KB Paks at the start of the file are kept (other emulators save just one).
+				const size_t kPakSize = 32 * 1024;
+				const size_t got = (size_t)file.gcount();
+				if( got < MemoryRegionSizes[MEM_MEMPACK] )
+				{
+					InitMempackContent();
+					const size_t keep = got - ( got % kPakSize );
+					file.clear();
+					file.seekg( 0 );
+					file.read( static_cast<char*>(g_pMemoryBuffers[MEM_MEMPACK]), keep );
+				}
 			}
 		}
 
@@ -134,9 +160,7 @@ bool Save_Reset()
 
 void Save_Fini()
 {
-	gSaveDirty = true;
-	gMempackDirty = true;
-	
+	// Only what the game changed: rewriting an unchanged save just risks it.
 	Save_Flush();
 }
 
@@ -151,29 +175,33 @@ void Save_MarkMempackDirty()
 	gMempackDirty = true;
 }
 
+// Every save size is a multiple of 4; swapping twice restores the data.
+static void SwapSaveBytes(u8 * data, u32 size)
+{
+	for (u32 i = 0; i < size; i++)
+	{
+		const u32 j = i ^ U8_TWIDDLE;
+		if (j > i)
+			std::swap(data[i], data[j]);
+	}
+}
+
 void Save_Flush()
 {
-	if (gSaveDirty && g_ROM.settings.SaveType != SAVE_TYPE_UNKNOWN)
+#ifdef DAEDALUS_AUTOTEST
+	if (AutoTest_Active())
+		return;
+#endif
+	// A failed write (full card) leaves the old file and stays dirty, so it is tried again.
+	if (gSaveDirty && gSaveSize > 0)
 	{
 
 		DBGConsole_Msg(0, "Saving to [C%s]", gSaveFileName.string().c_str());
-		std::ofstream fp(gSaveFileName, std::ios::binary);
-		if (fp.is_open())
-		{
-			u8 buffer[2048];
-			u8 * src = (u8*)g_pMemoryBuffers[MEM_SAVE];
-
-			for (u32 d = 0; d < gSaveSize; d += sizeof(buffer))
-			{
-				const u32 chunk = std::min<u32>(sizeof(buffer), gSaveSize - d);
-				for (u32 i = 0; i < chunk; i++)
-				{
-					buffer[i^U8_TWIDDLE] = src[d+i];
-				}
-				fp.write(reinterpret_cast<char*>(buffer), chunk);
-			}
-		}
-		gSaveDirty = false;
+		// Put the bytes in file order in place (no allocation: the heap may be full), then back
+		u8 * data = (u8*)g_pMemoryBuffers[MEM_SAVE];
+		SwapSaveBytes(data, gSaveSize);
+		gSaveDirty = !AtomicFile_Write(gSaveFileName, data, gSaveSize);
+		SwapSaveBytes(data, gSaveSize);
 	}
 
 	if (gMempackDirty)
@@ -181,12 +209,7 @@ void Save_Flush()
 		// XXX We could have file generate on write and initiaise if not already done.
 
 		DBGConsole_Msg(0, "Saving MemPack to [C%s]", gMempackFileName.string().c_str());
-		std::ofstream fp(gMempackFileName, std::ios::out | std::ios::binary );
-		if (fp.is_open())
-		{
-			fp.write(reinterpret_cast<char*>(g_pMemoryBuffers[MEM_MEMPACK]), MemoryRegionSizes[MEM_MEMPACK]);	
-		}
-		gMempackDirty = false;
+		gMempackDirty = !AtomicFile_Write(gMempackFileName, g_pMemoryBuffers[MEM_MEMPACK], MemoryRegionSizes[MEM_MEMPACK]);
 	}
 }
 
@@ -242,6 +265,10 @@ static void FormatMempack(u8 * mem, u64 & seed)
 static void InitMempackContent()
 {
 	u64 seed = (u64)time(nullptr) * 0x9E3779B97F4A7C15ULL | 1;
+#ifdef DAEDALUS_AUTOTEST
+	if (AutoTest_Active())
+		seed = 1;
+#endif
 	for (size_t dst_off = 0; dst_off + 0x8000 <= MemoryRegionSizes[MEM_MEMPACK]; dst_off += 32 * 1024)
 	{
 		FormatMempack(static_cast<u8*>(g_pMemoryBuffers[MEM_MEMPACK]) + dst_off, seed);

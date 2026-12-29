@@ -27,15 +27,18 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Debug/DBGConsole.h"
 #include "Graphics/NativeTexture.h"
 #include "Graphics/GraphicsContext.h"
+#include "HLEGraphics/CachedTexture.h"
 #include "HLEGraphics/BaseRenderer.h"
 #include "HLEGraphics/TextureCache.h"
 #include "HLEGraphics/RDPStateManager.h"
 #include "HLEGraphics/DLDebug.h"
+#include "HLEGraphics/Microcode.h"
 
 #include "Utility/MathUtil.h"
 #include "Ultra/ultra_gbi.h"
 #include "Ultra/ultra_os.h"		// System type
 #include "Utility/Profiler.h"
+#include "Utility/GfxProfile.h"
 
 #include <glm/ext.hpp>
 
@@ -43,6 +46,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include <random>
 
 #ifdef DAEDALUS_PSP
+#include <psputils.h>
 #include "SysPSP/Math/Math.h"
 #endif 
 
@@ -89,9 +93,23 @@ struct TempVerts
 		return Verts;
 	}
 
+	// PSP, fog: the renderer changes these vertices and makes a second copy, so hand it ordinary
+	// cached memory. Memory from sceGuGetMemory is uncached: fast to write, very slow to read.
+	void Use(DaedalusVtx * verts, u32 count)
+	{
+		Verts = verts;
+		Count = count;
+	}
+
 	DaedalusVtx *	Verts;
 	u32				Count;
 };
+
+#if defined(DAEDALUS_PSP) && !defined(DAEDALUS_DEBUG_DISPLAYLIST)
+#define FOG_VERTS_CACHED( flags )	( (flags).Fog )
+#else
+#define FOG_VERTS_CACHED( flags )	false
+#endif
 
 
 
@@ -119,6 +137,7 @@ u32		_ClipToHyperPlane( DaedalusVtx4 * dest, const DaedalusVtx4 * source, const 
 
 extern bool gRumblePakActive;
 extern u32 gAuxAddr;
+extern u32 gUcodeVersion;
 
 static f32 fViWidth = 320.0f;
 static f32 fViHeight = 240.0f;
@@ -267,8 +286,38 @@ void BaseRenderer::Reset()
 //*****************************************************************************
 //
 //*****************************************************************************
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+void BaseRenderer::UpdateScreenImages()
+{
+	const u32 presents = gNumPresents - mLastPresent;
+	if( presents == 0 )
+		return;		// still the same picture
+
+	mPreviousImage = presents == 1 ? mScreenImage : kNoImage;
+	mScreenImage = kNoImage;
+	mLastPresent = gNumPresents;
+}
+
+// Mario Golf draws the course and its depth once, then copies both back before drawing the golfer
+void BaseRenderer::CopyDepthImage( u32 address, u32 size )
+{
+	if( mScreenDepth != kNoImage && mScreenDepth != mDepthImage && address - mScreenDepth < size )
+	{
+		// It is what we have in the depth buffer: keep a copy for the next frames
+		mSavedDepth = CGraphicsContext::Get()->SaveDepth() ? mScreenDepth : kNoImage;
+		mScreenDepth = mDepthImage;
+	}
+	else if( mSavedDepth != kNoImage && mScreenDepth != mDepthImage && address - mSavedDepth < size )
+	{
+		// The game copies a few lines at a time, we do it all at the first one
+		CGraphicsContext::Get()->RestoreDepth();
+		mScreenDepth = mDepthImage;
+	}
+}
+
 void BaseRenderer::BeginScene()
 {
+	GFX_SCOPE( GFX_STATE );
 	CGraphicsContext::Get()->BeginFrame();
 
 	RestoreRenderStates();
@@ -285,6 +334,7 @@ void BaseRenderer::BeginScene()
 //*****************************************************************************
 void BaseRenderer::EndScene()
 {
+	GFX_SCOPE( GFX_STATE );
 	CGraphicsContext::Get()->EndFrame();
 
 	//
@@ -317,8 +367,10 @@ void BaseRenderer::InitViewport()
 
 #ifdef DAEDALUS_PSP
 	// Centralise the viewport in the display.
-	u32 frame_width  = gGlobalPreferences.TVEnable ? 720 : 480;
-	u32 frame_height = gGlobalPreferences.TVEnable ? 480 : 272;
+	extern bool gTvBuffers;
+	const bool tv_output = gGlobalPreferences.TVEnable && gTvBuffers;
+	u32 frame_width  = tv_output ? 720 : 480;
+	u32 frame_height = tv_output ? 480 : 272;
 
 	s32 display_x = (s32)(frame_width  - display_width)  / 2;
 	s32 display_y = (s32)(frame_height - display_height) / 2;
@@ -444,6 +496,7 @@ bool BaseRenderer::TestVerts(u32 v0, u32 vn) const
 //*****************************************************************************
 bool BaseRenderer::AddTri(u32 v0, u32 v1, u32 v2)
 {
+	GFX_COUNT( GFXN_TRIS_IN, 1 );
 	//DAEDALUS_PROFILE( "BaseRenderer::AddTri" );
 
 	if (v0 >= kMaxN64Vertices || v1 >= kMaxN64Vertices || v2 >= kMaxN64Vertices)
@@ -534,8 +587,19 @@ bool BaseRenderer::AddTri(u32 v0, u32 v1, u32 v2)
 //*****************************************************************************
 void BaseRenderer::FlushTris()
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRIS_KEPT, mNumIndices / 3 );
 	DAEDALUS_PROFILE( "BaseRenderer::FlushTris" );
 	DAEDALUS_ASSERT( mNumIndices, "Call to FlushTris() with nothing to render" );
+
+	if( mSkipDrawing )
+	{
+		mNumIndices = 0;
+		mVtxClipFlagsUnion = 0;
+		return;
+	}
+	NoteDrawing();
+	mScreenDepth = mDepthImage;
 
 	TempVerts temp_verts;
 
@@ -577,8 +641,10 @@ void BaseRenderer::FlushTris()
 //Croping triangles just outside the NDC box and let PSP HW do the final crop
 //improves quality but fails in some games (Rocket Robot/Lego racers)//Corn
 //*****************************************************************************
-// ALIGNED_TYPE(const v4, NDCPlane[6], 16) =
-std::array<const glm::vec4, 6> NDCPlane = 
+// _ClipToHyperPlane loads these with lv.q, which faults on a real PSP unless the address is a
+// multiple of 16 (PPSSPP doesn't check by default). Without alignas it is up to the linker, so
+// some builds ran on hardware and others powered the console off at the first clipped triangle.
+alignas(DATA_ALIGN) static const std::array<glm::vec4, 6> NDCPlane =
 {
 	glm::vec4(  0.f,  0.f, -1.f, -1.f ),	// near
 	glm::vec4(  0.f,  0.f,  1.f, -1.f ),	// far
@@ -722,8 +788,9 @@ namespace
 {
 	// std::array<DaedalusVtx4, 8> temp_a;
 	// std::array<DaedalusVtx4, 8> temp_b;
-	DaedalusVtx4		temp_a[ 8 ];
-	DaedalusVtx4		temp_b[ 8 ];
+	// A triangle clipped by six planes can have 9 vertices (3 + one per plane)
+	DaedalusVtx4		temp_a[ 16 ];
+	DaedalusVtx4		temp_b[ 16 ];
 	// Flying Dragon clips more than 256
 	const u32			MAX_CLIPPED_VERTS = 320;
 	DaedalusVtx			clip_vtx[MAX_CLIPPED_VERTS];
@@ -735,6 +802,8 @@ namespace
 //*****************************************************************************
 void BaseRenderer::PrepareTrisClipped( TempVerts * temp_verts ) const
 {
+	GFX_SCOPE( GFX_CLIP );
+	GFX_COUNT( GFXN_CLIP_BATCHES, 1 );
 	#ifdef DAEDALUS_ENABLE_PROFILING
 	DAEDALUS_PROFILE( "BaseRenderer::PrepareTrisClipped" );
 #endif
@@ -761,6 +830,7 @@ void BaseRenderer::PrepareTrisClipped( TempVerts * temp_verts ) const
 		//Check if any of the vertices are outside the clipbox (NDC), if so we need to clip the triangle
 		if(mVtxProjected[idx0].ClipFlags | mVtxProjected[idx1].ClipFlags | mVtxProjected[idx2].ClipFlags)
 		{
+			GFX_COUNT( GFXN_TRIS_CLIPPED, 1 );
 			temp_a[ 0 ] = mVtxProjected[ idx0 ];
 			temp_a[ 1 ] = mVtxProjected[ idx1 ];
 			temp_a[ 2 ] = mVtxProjected[ idx2 ];
@@ -778,7 +848,7 @@ void BaseRenderer::PrepareTrisClipped( TempVerts * temp_verts ) const
 				continue;
 
 			// Retesselate
-			u32 new_num_vertices( num_vertices + (out - 3) * 3 );
+			u32 new_num_vertices( num_vertices + (out - 2) * 3 );	// a fan of out-2 triangles
 			if( new_num_vertices > MAX_CLIPPED_VERTS )
 			{
 				#ifdef DAEDALUS_DEBUG_CONSOLE
@@ -853,7 +923,11 @@ void BaseRenderer::PrepareTrisClipped( TempVerts * temp_verts ) const
 	//
 	//	Now the vertices have been clipped we need to write them into
 	//	a buffer we obtain this from the display list.
-	if (num_vertices > 0)
+	if (num_vertices > 0 && FOG_VERTS_CACHED( mTnL.Flags ))
+	{
+		temp_verts->Use(clip_vtx, num_vertices);
+	}
+	else if (num_vertices > 0)
 	{
 		DaedalusVtx * p_vertices = temp_verts->Alloc(num_vertices);
 		// std::copy(clip_vtx.begin(), clip_vtx.end(),)
@@ -866,12 +940,23 @@ void BaseRenderer::PrepareTrisClipped( TempVerts * temp_verts ) const
 //*****************************************************************************
 void BaseRenderer::PrepareTrisUnclipped( TempVerts * temp_verts ) const
 {
+	GFX_SCOPE( GFX_CONVERT );
 	#ifdef DAEDALUS_ENABLE_ASSERTS
 	DAEDALUS_PROFILE( "BaseRenderer::PrepareTrisUnclipped" );
 	DAEDALUS_ASSERT( mNumIndices > 0, "The number of indices should have been checked" );
 #endif
 	const u32		num_vertices = mNumIndices;
-	DaedalusVtx *	p_vertices   = temp_verts->Alloc(num_vertices);
+	DaedalusVtx *	p_vertices;
+	static_assert( kMaxIndices <= MAX_CLIPPED_VERTS );
+	if (FOG_VERTS_CACHED( mTnL.Flags ))
+	{
+		p_vertices = clip_vtx;
+		temp_verts->Use(p_vertices, num_vertices);
+	}
+	else
+	{
+		p_vertices = temp_verts->Alloc(num_vertices);
+	}
 
 	//
 	//	Previously this code set up an index buffer to avoid processing the
@@ -971,6 +1056,9 @@ glm::vec3 BaseRenderer::LightPointVert( const glm::vec4 & w ) const
 //*****************************************************************************
 void BaseRenderer::SetNewVertexInfo(u32 address, u32 v0, u32 n)
 {
+	GFX_SCOPE( GFX_VERTEX );
+	GFX_COUNT( GFXN_VTX_LOADS, 1 );
+	GFX_COUNT( GFXN_VERTICES, n );
 	UpdateWorldProject();
 	alignas(DATA_ALIGN)  const glm::mat4 & mat_world_project = mWorldProject;
 	alignas(DATA_ALIGN) const glm::mat4 & mat_world = mModelViewStack[mModelViewTop];
@@ -1109,6 +1197,9 @@ void BaseRenderer::SetNewVertexInfo(u32 address, u32 v0, u32 n)
 //*****************************************************************************
 void BaseRenderer::SetNewVertexInfoConker(u32 address, u32 v0, u32 n)
 {
+	GFX_SCOPE( GFX_VERTEX );
+	GFX_COUNT( GFXN_VTX_LOADS, 1 );
+	GFX_COUNT( GFXN_VERTICES, n );
 	alignas(DATA_ALIGN)    const glm::mat4 & mat_project = mProjectionMat;
 	alignas(DATA_ALIGN)	const glm::mat4 & mat_world = mModelViewStack[mModelViewTop];
 
@@ -1248,6 +1339,9 @@ void BaseRenderer::SetNewVertexInfoConker(u32 address, u32 v0, u32 n)
 //*****************************************************************************
 void BaseRenderer::SetNewVertexInfoDKR(u32 address, u32 v0, u32 n, bool billboard)
 {	
+	GFX_SCOPE( GFX_VERTEX );
+	GFX_COUNT( GFXN_VTX_LOADS, 1 );
+	GFX_COUNT( GFXN_VERTICES, n );
 	alignas(DATA_ALIGN) const glm::mat4 & mat_world_project = mModelViewStack[mDKRMatIdx];
 
 	DL_PF( "    Ambient color RGB[%f][%f][%f] Texture scale X[%f] Texture scale Y[%f]", mTnL.Lights[mTnL.NumLights].Colour.x, mTnL.Lights[mTnL.NumLights].Colour.y, mTnL.Lights[mTnL.NumLights].Colour.z, mTnL.TextureScaleX, mTnL.TextureScaleY);
@@ -1358,6 +1452,9 @@ void BaseRenderer::SetNewVertexInfoDKR(u32 address, u32 v0, u32 n, bool billboar
 //*****************************************************************************
 void BaseRenderer::SetNewVertexInfoPD(u32 address, u32 v0, u32 n)
 {
+	GFX_SCOPE( GFX_VERTEX );
+	GFX_COUNT( GFXN_VTX_LOADS, 1 );
+	GFX_COUNT( GFXN_VERTICES, n );
 	alignas(DATA_ALIGN) const glm::mat4 & mat_world = mModelViewStack[mModelViewTop];
 	alignas(DATA_ALIGN) const glm::mat4 & mat_project = mProjectionMat;
 
@@ -1553,6 +1650,7 @@ void BaseRenderer::ResetMatrices(u32 size)
 //*****************************************************************************
 void BaseRenderer::UpdateTileSnapshots( u32 tile_idx )
 {
+	GFX_SCOPE( GFX_TEXLOOKUP );
 	UpdateTileSnapshot( 0, tile_idx );
 
 #if defined(DAEDALUS_PSP)
@@ -1592,6 +1690,39 @@ void BaseRenderer::UpdateTileSnapshots( u32 tile_idx )
 }
 
 #ifdef DAEDALUS_PSP
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+// As T1Hack, for a mask (I) smaller than the picture: a tile shift stretches it (Rogue Squadron's smoke and explosions).
+static void MergeScaledMask( const TextureInfo & ti0, const CNativeTexture & texture0, const RDP_Tile & tile0,
+							 const TextureInfo & ti1, const CNativeTexture & texture1, const RDP_Tile & tile1 )
+{
+	const u32 shift_s = tile1.shift_s - tile0.shift_s, shift_t = tile1.shift_t - tile0.shift_t;
+	if( ti0.GetFormat() != G_IM_FMT_RGBA || ti1.GetFormat() != G_IM_FMT_I || shift_s > 3 || shift_t > 3 || ( shift_s | shift_t ) == 0 )
+		return;
+	if( texture0.GetFormat() != TexFmt_4444 || texture1.GetFormat() != TexFmt_4444 || !texture0.HasData() || !texture1.HasData() )
+		return;
+
+	// Swizzled textures are stored in blocks of 16 bytes x 8 lines
+	const auto texel = []( const CNativeTexture & t, u32 x, u32 y ) -> u32
+	{
+		const u32 stride = t.GetStride() / 2;
+		return t.IsSwizzled() ? ( y & ~7u ) * stride + ( x & ~7u ) * 8 + ( y & 7 ) * 8 + ( x & 7 ) : y * stride + x;
+	};
+
+	const u16 * const src = static_cast< const u16 * >( texture1.GetData() );
+	u16 * const dst = static_cast< u16 * >( const_cast< void * >( texture0.GetData() ) );
+	const u32 last_x = ti1.GetWidth() - 1, last_y = ti1.GetHeight() - 1;
+	for( u32 y = 0; y < texture0.GetCorrectedHeight(); ++y )
+	{
+		const u32 src_y = std::min( y >> shift_t, last_y );
+		for( u32 x = 0; x < texture0.GetCorrectedWidth(); ++x )
+		{
+			u16 & d = dst[ texel( texture0, x, y ) ];
+			d = u16( ( d & 0x0FFF ) | ( src[ texel( texture1, std::min( x >> shift_s, last_x ), src_y ) ] & 0xF000 ) );
+		}
+	}
+	sceKernelDcacheWritebackRange( dst, texture0.GetBytesRequired() );
+}
+
 static void T1Hack(const TextureInfo & ti0, std::shared_ptr<CNativeTexture> texture0,
 				   const TextureInfo & ti1, std::shared_ptr<CNativeTexture> texture1)
 {
@@ -1682,6 +1813,8 @@ void BaseRenderer::UpdateTileSnapshot( u32 index, u32 tile_idx )
 				if(index)
 				{
 					T1Hack(mBoundTextureInfo[0], mBoundTexture[0], mBoundTextureInfo[1], mBoundTexture[1]);
+					if( gUcodeVersion == GBI_RS && mBoundTexture[0] )
+						MergeScaledMask( mBoundTextureInfo[0], *mBoundTexture[0], gRDPStateManager.GetTile( tile_idx - 1 ), ti, *texture, rdp_tile );
 				}
 #endif
 			}
@@ -1707,7 +1840,12 @@ void BaseRenderer::UpdateTileSnapshot( u32 index, u32 tile_idx )
 	//	It sets up a texture with a mask_s/t of 6/6 (64x64), but sets the tile size to
 	//	256*128. clamp_s/t are set, meaning the texture wraps 4x and 2x.
 	//
-	if( tile_size.GetWidth() > ti.GetWidth() )
+	// Copyright (C) 2026 jorgechavezxyz (PSP64)
+	// A mirrored texture has both halves in the PSP's copy. A tile of that size (plus one texel, when it starts at half
+	// of one) clamps as it says: the reflections on World Driver Championship's cars.
+	const u32 full_width  = ti.GetEmulateMirrorS() && rdp_tile.clamp_s ? ti.GetWidth() * 2 + 1 : ti.GetWidth();
+	const u32 full_height = ti.GetEmulateMirrorT() && rdp_tile.clamp_t ? ti.GetHeight() * 2 + 1 : ti.GetHeight();
+	if( tile_size.GetWidth() > full_width )
 	{
 		// This breaks the Sun, and other textures in Zelda. Breaks Mario's hat in SSB, and other textures, and foes in Kirby 64's cutscenes
 		// ToDo : Find a proper workaround for this, if this disabled the castle in Link's stage in SSB is broken :/
@@ -1720,7 +1858,7 @@ void BaseRenderer::UpdateTileSnapshot( u32 index, u32 tile_idx )
 #endif
 	}
 
-	if( tile_size.GetHeight() > ti.GetHeight() )
+	if( tile_size.GetHeight() > full_height )
 #ifdef DAEDALUS_PSP
 		mode_v = GU_REPEAT;
 #else
@@ -1817,6 +1955,13 @@ void BaseRenderer::PrepareTexRectUVs(TexCoord * puv0, TexCoord * puv1)
 	if (rdp_tile.mirror_s)	size_x *= 2;
 	if (rdp_tile.mirror_t)	size_y *= 2;
 
+#ifdef DAEDALUS_PSP
+	// The PSP has no shift in 2D drawing
+	const auto shifted = []( s16 c, u32 shift )	{ return s16( std::max( -32768.0f, std::min( 32767.0f, c * TileShiftScale( shift ) ) ) ); };
+	if( rdp_tile.shift_s != 0 )	{ puv0->s = shifted( puv0->s, rdp_tile.shift_s );	puv1->s = shifted( puv1->s, rdp_tile.shift_s ); }
+	if( rdp_tile.shift_t != 0 )	{ puv0->t = shifted( puv0->t, rdp_tile.shift_t );	puv1->t = shifted( puv1->t, rdp_tile.shift_t ); }
+#endif
+
 #if defined(DAEDALUS_GLES) || defined(DAEDALUS_GL)
 	// If using shift, we need to take it into account here.
 	offset.s = ApplyShift(offset.s, rdp_tile.shift_s);
@@ -1877,14 +2022,13 @@ void BaseRenderer::SetScissor( u32 x0, u32 y0, u32 x1, u32 y1 )
 	s32 w = std::max<s32>( r - l, 0 );
 	s32 h = std::max<s32>( b - t, 0 );
 
-	s32 y = static_cast<s32>(mScreenHeight) - (t + h);
-
 #if defined(DAEDALUS_PSP)
-	sceGuScissor(l, y, w, h);
+	// Counts from the top of the screen, unlike OpenGL
+	sceGuScissor( l, t, w, h );
 #elif defined(DAEDALUS_GL) || defined(DAEDALUS_CTR) || defined(DAEDALUS_GLES) 
 	// NB: OpenGL is x,y,w,h. Errors if width or height is negative, so clamp this.
 
-	glScissor( l, y, w, h );
+	glScissor( l, static_cast<s32>(mScreenHeight) - (t + h), w, h );
 
 	#ifdef DAEDALUS_DEBUG_CONSOLE
 #else
@@ -1895,11 +2039,24 @@ void BaseRenderer::SetScissor( u32 x0, u32 y0, u32 x1, u32 y1 )
 }
 
 extern void MatrixFromN64FixedPoint( glm::mat4 & mat, u32 address );
+
+// out = a * b. The matrices must be 16-byte aligned; out may be a or b.
+static inline void MatrixMultiply( glm::mat4 & out, const glm::mat4 & a, const glm::mat4 & b )
+{
+#ifdef DAEDALUS_PSP_USE_VFPU
+	vfpu_MtxMul( glm::value_ptr( out ), glm::value_ptr( a ), glm::value_ptr( b ) );
+#else
+	out = a * b;
+#endif
+}
+
 //*****************************************************************************
 //
 //*****************************************************************************
 void BaseRenderer::SetProjection(const u32 address, bool bReplace)
 {
+	GFX_SCOPE( GFX_MATRIX );
+	GFX_COUNT( GFXN_MATRICES, 1 );
 	// Projection
 	if (bReplace)
 	{
@@ -1918,7 +2075,7 @@ void BaseRenderer::SetProjection(const u32 address, bool bReplace)
 	else
 	{
 		MatrixFromN64FixedPoint( mTempMat, address);
-		mProjectionMat *= mTempMat;
+		MatrixMultiply( mProjectionMat, mProjectionMat, mTempMat );
 	}
 
 	mWorldProjectValid = false;
@@ -1942,13 +2099,15 @@ void BaseRenderer::SetProjection(const u32 address, bool bReplace)
 //*****************************************************************************
 void BaseRenderer::SetDKRMat(const u32 address, bool mul, u32 idx)
 {
+	GFX_SCOPE( GFX_MATRIX );
+	GFX_COUNT( GFXN_MATRICES, 1 );
 	mDKRMatIdx = idx;
 	mWPmodified = true;
 
 	if( mul )
 	{
 		MatrixFromN64FixedPoint( mTempMat, address );
-		mModelViewStack[idx] = mTempMat * mModelViewStack[0];
+		MatrixMultiply( mModelViewStack[idx], mTempMat, mModelViewStack[0] );
 	}
 	else
 	{
@@ -1974,6 +2133,8 @@ alignas(DATA_ALIGN)  const glm::mat4 & mtx( mModelViewStack[idx] );
 //*****************************************************************************
 void BaseRenderer::SetWorldView(const u32 address, bool bPush, bool bReplace)
 {
+	GFX_SCOPE( GFX_MATRIX );
+	GFX_COUNT( GFXN_MATRICES, 1 );
 	// ModelView
 	if (bPush && (mModelViewTop < mMatStackSize))
 	{
@@ -1992,7 +2153,7 @@ void BaseRenderer::SetWorldView(const u32 address, bool bPush, bool bReplace)
 		else	// Multiply ModelView matrix
 		{
 			MatrixFromN64FixedPoint( mTempMat, address);
-			mModelViewStack[mModelViewTop] = mModelViewStack[mModelViewTop - 1] * mTempMat;
+			MatrixMultiply( mModelViewStack[mModelViewTop], mModelViewStack[mModelViewTop - 1], mTempMat );
 		}
 	}
 	else	// NoPush
@@ -2006,7 +2167,7 @@ void BaseRenderer::SetWorldView(const u32 address, bool bPush, bool bReplace)
 		{
 			// Multiply ModelView matrix
 			MatrixFromN64FixedPoint( mTempMat, address);
-			mModelViewStack[mModelViewTop] *= mTempMat;
+			MatrixMultiply( mModelViewStack[mModelViewTop], mModelViewStack[mModelViewTop], mTempMat );
 		}
 	}
 
@@ -2032,13 +2193,14 @@ inline void BaseRenderer::UpdateWorldProject()
 {
 	if( !mWorldProjectValid )
 	{
+		GFX_SCOPE( GFX_MATRIX );
 		mWorldProjectValid = true;
 		if( mReloadProj )
 		{
 			mReloadProj = false;
 			sceGuSetMatrix( GU_PROJECTION, reinterpret_cast< const ScePspFMatrix4 * >( &mProjectionMat) );
 		}
-		mWorldProject = mProjectionMat * mModelViewStack[mModelViewTop];
+		MatrixMultiply( mWorldProject, mProjectionMat, mModelViewStack[mModelViewTop] );
 	}
 
 	//If WoldProjectmatrix has been modified due to insert or force matrix (Kirby, SSB / Tarzan, Rayman2, Donald duck, SW racer, Robot on wheels)
@@ -2092,7 +2254,8 @@ void BaseRenderer::InsertMatrix(u32 w0, u32 w1)
 	//Make sure WP matrix is up to date before changing WP matrix
 	if( !mWorldProjectValid )
 	{
-		mWorldProject = mProjectionMat * mModelViewStack[mModelViewTop];
+		GFX_SCOPE( GFX_MATRIX );
+		MatrixMultiply( mWorldProject, mProjectionMat, mModelViewStack[mModelViewTop] );
 		mWorldProjectValid = true;
 	}
 
@@ -2123,6 +2286,34 @@ void BaseRenderer::InsertMatrix(u32 w0, u32 w1)
 		mWorldProject.m[2][0], mWorldProject.m[2][1], mWorldProject.m[2][2], mWorldProject.m[2][3],
 		mWorldProject.m[3][0], mWorldProject.m[3][1], mWorldProject.m[3][2], mWorldProject.m[3][3]);
 		#endif
+}
+
+//*****************************************************************************
+// Factor 5 ucode: replaces the WorldProject matrix with a float matrix
+//*****************************************************************************
+void BaseRenderer::SetF5WorldProject(const glm::mat4 & mat)
+{
+	mWorldProject = mat;
+	mWorldProjectValid = true;
+	mWPmodified = true;	//Uploaded (with HD scaling) by the next UpdateWorldProject()
+}
+
+void BaseRenderer::SetScreenProject()
+{
+	glm::mat4 mat( 1.0f );
+	mat[0][0] =  0.25f / mVpScale.x;
+	mat[1][1] = -0.25f / mVpScale.y;
+	mat[2][2] =  1.0f / 511.5f;
+	mat[3][0] = -mVpTrans.x / mVpScale.x;
+	mat[3][1] =  mVpTrans.y / mVpScale.y;
+	mat[3][2] = -1.0f;
+	SetF5WorldProject( mat );
+}
+
+const glm::mat4 & BaseRenderer::GetF5WorldProject()
+{
+	UpdateWorldProject();
+	return mWorldProject;
 }
 
 //*****************************************************************************

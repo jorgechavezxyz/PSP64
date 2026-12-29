@@ -42,8 +42,12 @@ public:
 	virtual void		TexRectFlip( u32 tile_idx, const glm::vec2 & xy0, const glm::vec2 & xy1, TexCoord st0, TexCoord st1 );
 	virtual void		FillRect( const glm::vec2 & xy0, const glm::vec2 & xy1, u32 color );
 
+	void				DrawWholeScreen( const u16 * pixels, u32 pitch, u32 lines, u32 width, u32 height );		// 5551 pixels
 	virtual void		Draw2DTexture(f32 x0, f32 y0, f32 x1, f32 y1, f32 u0, f32 v0, f32 u1, f32 v1, std::shared_ptr<CNativeTexture> texture);
 	virtual void		Draw2DTextureR(f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, f32 x3, f32 y3, f32 s, f32 t, std::shared_ptr<CNativeTexture> texture);
+
+	virtual bool		SaveScreenImage( bool previous );
+	virtual void		DrawSavedImage( const glm::vec2 & src, const glm::vec2 & xy0, const glm::vec2 & xy1, bool tinted );
 
 	struct SBlendStateEntry
 	{
@@ -58,7 +62,7 @@ private:
 	// For handling large textures.
 	void				Draw2DTextureBlit(f32 x0, f32 y0, f32 x1, f32 y1, f32 u0, f32 v0, f32 u1, f32 v1, const std::shared_ptr<CNativeTexture> texture);
 
-	inline void			RenderFog( DaedalusVtx * p_vertices, u32 num_vertices, u32 triangle_mode, u32 render_flags );
+	inline void			RenderFog( const void * p_vertices, u32 num_vertices, u32 triangle_mode, u32 render_flags );
 	void				RenderUsingCurrentBlendMode( DaedalusVtx * p_vertices, u32 num_vertices, u32 triangle_mode, u32 render_mode, bool disable_zbuffer );
 	void				RenderUsingRenderSettings( const CBlendStates * states, DaedalusVtx * p_vertices, u32 num_vertices, u32 triangle_mode, u32 render_flags );
 
@@ -72,6 +76,8 @@ private:
 	CBlendStates *		mFillBlendStates;
 	using BlendStatesMap = std::map < u64, SBlendStateEntry >;
 	BlendStatesMap		mBlendStatesMap;
+
+	glm::vec2			mSavedImageOffset;	// mN64ToScreenTranslate when the picture was saved
 
 
 	// Functions and members related to the DisplayListDebugger.

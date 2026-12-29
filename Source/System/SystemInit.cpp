@@ -87,8 +87,7 @@ static void DisposeAudioPlugin()
 	if ( gAudioPlugin != NULL )
 	{
 		gAudioPlugin->StopEmulation();
-		gAudioPlugin.release();
-		gAudioPlugin = NULL;
+		gAudioPlugin.reset();	// release() leaked the plugin every time a game was closed
 	}
 }
 
@@ -164,12 +163,12 @@ static const std::array<SysEntityEntry, 17> gSysInitTable =
 	#ifndef DAEDALUS_CTR
 	{"Language",			Translate_Init,				NULL},
 	#endif
+	{"Preference",			CPreferences::Create,		CPreferences::Destroy},
 #ifdef DAEDALUS_PSP
 	{"VideoMemory",			CVideoMemoryManager::Create, NULL},
 
 #endif
 	{"GraphicsContext",		CGraphicsContext::Create,	CGraphicsContext::Destroy},
-	{"Preference",			CPreferences::Create,		CPreferences::Destroy},
 	{"Memory",				Memory_Init,				Memory_Fini},
 	{"Controller",			CController::Create,		CController::Destroy},
 	{"RomBuffer",			RomBuffer::Create,			RomBuffer::Destroy},
@@ -256,6 +255,12 @@ bool System_Open(const std::filesystem::path &filename)
 				#ifdef DAEDALUS_DEBUG_CONSOLE
 			DBGConsole_Msg(0, "==>Open %s [RFAILED]", entry.name);
 			#endif
+			// Undo what did open, so the menu can carry on and another game can be started
+			for (u32 j = i; j-- > 0; )
+			{
+				if (gRomInitTable[j].close != NULL)
+					gRomInitTable[j].close();
+			}
 			return false;
 		}
 	}

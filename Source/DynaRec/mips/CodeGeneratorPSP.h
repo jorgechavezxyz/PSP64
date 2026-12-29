@@ -60,6 +60,7 @@ class CCodeGeneratorPSP : public CCodeGenerator, public CAssemblyWriterPSP
 
 		virtual CJumpLocation		ExecuteNativeFunction( CCodeLabel speed_hack, bool check_return = false );
 		virtual void				GenerateCountingIdleSkip( u32 delay_op );
+		virtual void				GenerateCheckCop1Usable( u32 address, bool branch_delay_slot, bool in_handler );
 
 private:
 		// Not virtual base
@@ -142,6 +143,7 @@ private:
 
 				void				GenerateMFC1( EN64Reg rt, u32 fs );
 				void				GenerateMTC1( u32 fs, EN64Reg rt );
+				void				ExpandSimDouble( u32 fs );
 				void				GenerateCFC1( EN64Reg rt, u32 fs );
 				void				GenerateCTC1( u32 fs, EN64Reg rt );
 
@@ -155,6 +157,7 @@ private:
 				void				GenerateNEG_D_Sim( u32 fd, u32 fs );
 
 				void				GenerateTRUNC_W_D_Sim( u32 fd, u32 fs );
+				void				ConvertFloatToWord( EPspFloatReg psp_fd, EPspFloatReg psp_fs );
 				void				GenerateCVT_W_D_Sim( u32 fd, u32 fs );
 				void				GenerateCVT_S_D_Sim( u32 fd, u32 fs );
 
@@ -236,6 +239,22 @@ private:
 				void				PrepareCachedRegisterHi( EN64Reg n64_reg )						{ PrepareCachedRegister( n64_reg, 1 ); }
 
 				void				StoreRegister( EN64Reg n64_reg, u32 lo_hi_idx, EPspReg psp_reg );
+				bool				IsHiSignExtended( EN64Reg n64_reg ) const;
+				void				GetPendingHi( const CN64RegisterCachePSP & cache, EPspReg psp_reg, EN64Reg n64_reg );
+				void				StorePendingHi( CN64RegisterCachePSP & cache, EN64Reg n64_reg );
+				void				StorePendingMult( CN64RegisterCachePSP & cache );
+				void				ReloadMult();
+				void				ClearDelay();
+				void				FinishBranchHandler();
+				void				GenerateCop1Unusable( u32 address, bool branch_delay_slot );
+				void				ForgetBasePointer( EN64Reg n64_reg );
+				void				ForgetBasePointers();
+				EPspReg				GetBaseWithoutCaching( EN64Reg n64_base, EPspReg scratch_reg );
+				void				ReloadBasePointers( s32 failed_idx );
+				void				GenerateMemoryAccess( EPspReg psp_reg, OpCodeValue op, EPspReg reg_pointer, s16 offset, u32 swizzle, bool address_done );
+				template< typename SlowPath >
+				void				GenerateCheckedAccess( EPspReg psp_reg, EN64Reg n64_base, s16 offset, OpCodeValue op, u32 swizzle, SlowPath slow_path );
+				void				ResolvePendingHi( EN64Reg n64_reg );
 				void				StoreRegisterLo( EN64Reg n64_reg, EPspReg psp_reg )				{ StoreRegister( n64_reg, 0, psp_reg ); }
 				void				StoreRegisterHi( EN64Reg n64_reg, EPspReg psp_reg )				{ StoreRegister( n64_reg, 1, psp_reg ); }
 
@@ -277,6 +296,7 @@ private:
 	
 				bool				GenerateDirectLoad( EPspReg psp_dst, EN64Reg n64_base, s16 offset, OpCodeValue load_op, u32 swizzle );
 				void				GenerateSlowLoad( u32 current_pc, EPspReg psp_dst, EPspReg reg_address, ReadMemoryFunction p_read_memory );
+				void				ReloadUnalignedShift( EN64Reg n64_base, s16 offset );
 				void				GenerateLoad( u32 current_pc, EPspReg psp_dst, EN64Reg n64_base, s16 offset, OpCodeValue load_op, u32 swizzle, ReadMemoryFunction p_read_memory );
 
 				bool				GenerateDirectStore( EPspReg psp_src, EN64Reg n64_base, s16 offset, OpCodeValue store_op, u32 swizzle );
@@ -316,12 +336,32 @@ private:
 				RegisterSpanList	mActiveIntervals;
 				std::stack<EPspReg>	mAvailableRegisters;
 
-				bool							mQuickLoad;
+				bool							mNativeFunction;	// Calls a C replacement of an OS function
+				bool							mStackInRam;		// $sp was a KSEG0 RDRAM address at compile time
 
-				EN64Reg							mPreviousLoadBase;
-				EN64Reg							mPreviousStoreBase;
+
+				// Host pointers for N64 registers that were just used as a base address, in K0 and K1
+				struct SBasePointer
+				{
+					EN64Reg						Base;			// N64Reg_R0: unused
+					bool						Checked;		// 0 if the address isn't in RAM. Else known to be in RAM
+				};
+				SBasePointer					mBasePointers[ 2 ];
+				u32								mNextBasePointer;
+
+				struct SCop1Check
+				{
+					CJumpLocation			Jump;
+					RegisterSnapshotHandle	Snapshot;
+					u32						Address;
+					u32						ResumeAddress;
+					bool					BranchDelaySlot;
+				};
+				std::vector< SCop1Check >		mCop1Checks;		// Their exceptions are written last, out of the way
+
+				CJumpLocation					mHandlerJump;		// For FinishBranchHandler
+				CCodeLabel						mHandlerStart;
 				bool							mFloatCMPIsValid;
-				bool							mMultIsValid;
 
 				std::vector< SAddressCheckFixup >	mAddressCheckFixups;
 };

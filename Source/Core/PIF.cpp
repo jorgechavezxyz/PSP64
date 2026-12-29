@@ -96,6 +96,9 @@ area assignment does not change. After Tx/RxData assignment, this flag is reset 
 #include "Base/Types.h"
 
 #include "Core/PIF.h"
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 #include "Core/CPU.h"
 #include "Core/Memory.h"
 #include "Core/ROM.h"
@@ -344,7 +347,10 @@ bool IController::OnRomOpen()
 	for ( u32 channel = 0; channel < NUM_CONTROLLERS; channel++ )
 	{
 		mMemPack[channel] = (u8*)g_pMemoryBuffers[MEM_MEMPACK] + channel * 0x400 * 32;
+		// "Controller add-on" setting: a Rumble Pak in place of the Controller Pak
+		has_rumblepak[channel] = gGlobalPreferences.RumblePak;
 	}
+	gRumblePakActive = false;
 
 	// AF-RTC power-on: blocks 1 and 2 writable, timer running (mupen64plus poweron_af_rtc)
 	mRtcControl = 0x0200;
@@ -780,6 +786,9 @@ void	IController::CommandReadRTC(u8 *cmd)
 		struct tm curtime;
 
 		time(&curtime_time);
+#ifdef DAEDALUS_AUTOTEST
+		if( AutoTest_Active() ) curtime_time = 946728000;	// Same clock every run
+#endif
 		memcpy(&curtime, localtime(&curtime_time), sizeof(curtime)); // fd's fix
 
 		cmd[4]	= Byte2Bcd(curtime.tm_sec);

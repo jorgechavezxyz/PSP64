@@ -603,6 +603,7 @@ TEST_DISABLE_THREAD_FUNCS
 
 	QuickWrite32Bits(pThreadBase, 0x118, status);
 
+	QuickWrite64Bits(pThreadBase, 0x0028, gGPR[REG_v0]._u64);		// For Patch_osSendMesg and Patch_osRecvMesg
 	QuickWrite64Bits(pThreadBase, 0x0098, gGPR[REG_s0]._u64);
 	QuickWrite64Bits(pThreadBase, 0x00a0, gGPR[REG_s1]._u64);
 	QuickWrite64Bits(pThreadBase, 0x00a8, gGPR[REG_s2]._u64);
@@ -758,7 +759,7 @@ TEST_DISABLE_THREAD_FUNCS
 		u32 QueueThreadPri = Read32Bits(QueueThread + 0x4);
 		u32 ActiveThreadPri = Read32Bits(ActiveThread + 0x4);
 
-		if (ActiveThreadPri < QueueThreadPri)
+		if ((s32)ActiveThreadPri < (s32)QueueThreadPri)		// The end of the queue has priority -1
 		{
 			//DBGConsole_Msg(0, "  New thread has higher priority, enqueue/yield");
 
@@ -793,7 +794,7 @@ TEST_DISABLE_THREAD_FUNCS
 	u8 * pBase	  = (u8 *)ReadAddress(queue);
 
 	u32 thread = QuickRead32Bits(pBase, 0x0);
-	gGPR[REG_v0]._s64 = (s64)thread;
+	gGPR[REG_v0]._s64 = (s64)(s32)thread;
 
 	QuickWrite32Bits(pBase, Read32Bits(thread + 0x0));
 	//DBGConsole_Msg(0, "0x%08x = __osPopThread(0x%08x)", thread, queue);

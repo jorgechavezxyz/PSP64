@@ -256,6 +256,8 @@ public:
 		mTnL.TextureScaleY = fScaleY == 0 ? 1/32.0f : fScaleY; 
 	}
 	inline u32			GetTextureTile() const					{ return mTextureTile; }
+	inline f32			GetTextureScaleX() const				{ return mTnL.TextureScaleX; }
+	inline f32			GetTextureScaleY() const				{ return mTnL.TextureScaleY; }
 
 #ifdef DAEDALUS_CTR
 	inline void			SetCullMode(bool enable, bool mode)		{ enable ? glEnable(GL_CULL_FACE) : glDisable(GL_CULL_FACE); mode ? glCullFace(GL_BACK) : glCullFace(GL_FRONT); }
@@ -306,6 +308,24 @@ public:
 	virtual void		Draw2DTexture(f32 x0, f32 y0, f32 x1, f32 y1, f32 u0, f32 v0, f32 u1, f32 v1, const std::shared_ptr<CNativeTexture> texture) = 0;
 	virtual void		Draw2DTextureR(f32 x0, f32 y0, f32 x1, f32 y1, f32 x2, f32 y2, f32 x3, f32 y3, f32 s, f32 t, const std::shared_ptr <CNativeTexture> texture) = 0;
 
+	// Drawing to other images than the screen (PSP64). There is one PSP render target, so:
+	// - drawing to a small work image is skipped, it would land in the corner of the screen;
+	// - a screen-sized image that is read back later in the same list is saved when it is first read.
+	inline void			SetDrawImage( u32 address, bool offscreen )	{ mDrawImage = address; mSkipDrawing = offscreen; }
+	void				UpdateScreenImages();					// Call before each display list
+	inline bool			IsDrawingSkipped() const				{ return mSkipDrawing; }
+	inline u32			GetScreenImage() const					{ return mScreenImage; }
+	inline u32			GetPreviousImage() const				{ return mPreviousImage; }
+	inline u32			GetSavedImage() const					{ return mSavedImage; }
+	// The same for depth: a game can keep the depth of a view it drew once, and copy it back every frame
+	inline void			SetDepthImage( u32 address )			{ mDepthImage = address; }
+	inline void			NoteDepthCleared()						{ mScreenDepth = kNoImage; }
+	void				CopyDepthImage( u32 address, u32 size );	// from this address to the current depth image
+	virtual bool		SaveScreenImage( bool previous [[maybe_unused]] )	{ return false; }
+	virtual void		DrawSavedImage( const glm::vec2 & src [[maybe_unused]], const glm::vec2 & xy0 [[maybe_unused]], const glm::vec2 & xy1 [[maybe_unused]], bool tinted [[maybe_unused]] ) {}
+
+	static const u32	kNoImage = 0xFFFFFFFF;
+
 	// Viewport stuff
 	void				SetN64Viewport( const glm::vec2 & scale, const glm::vec2 & trans );
 	void				SetScissor( u32 x0, u32 y0, u32 x1, u32 y1 );
@@ -334,6 +354,14 @@ public:
 	inline void			SetVtxXY( u32 vert, float x, float y );
 	void				SetVtxZ( u32 vert, float z );
 	inline void			CopyVtx( u32 vert_src, u32 vert_dst ) { mVtxProjected[vert_dst] = mVtxProjected[vert_src]; }
+
+	// Factor 5 (Indiana Jones / Battle for Naboo) software vertex pipeline support.
+	// The ucode computes clip-space positions itself; it hands the renderer the
+	// combined (projection) matrix and fully prepared vertices.
+	void				SetScreenProject();								// For vertices in screen coordinates (10.2), z 0 to 0x3FF
+	void				SetF5WorldProject( const glm::mat4 & mat );		// Like ForceMatrix() but from a float matrix
+	const glm::mat4 &	GetF5WorldProject();							// Uploads it (with HD scaling) if needed and returns it
+	inline void			SetVtxProjected( u32 vert, const DaedalusVtx4 & v ) { mVtxProjected[vert] = v; }
 
 	// Returns true if triangle visible, false otherwise
 	bool				AddTri(u32 v0, u32 v1, u32 v2);
@@ -378,6 +406,25 @@ public:
 	std::shared_ptr<CNativeTexture> LoadTextureDirectly( const TextureInfo & ti, bool reload = false );
 
 protected:
+	// Called for everything that is drawn
+	inline void			NoteDrawing()
+	{
+		mScreenImage = mDrawImage;
+		if( mDrawImage == mSavedImage ) mSavedImage = kNoImage;
+		if( mDrawImage == mPreviousImage ) mPreviousImage = kNoImage;
+		if( mDrawImage == mSavedDepth ) mSavedDepth = kNoImage;
+	}
+
+	u32					mDrawImage = kNoImage;		// N64 address of the image the game draws to
+	u32					mScreenImage = kNoImage;	// ... of the image that was last drawn on the PSP's back buffer
+	u32					mPreviousImage = kNoImage;	// ... of the finished picture before that, now on display
+	u32					mSavedImage = kNoImage;		// ... of the image that was saved
+	u32					mLastPresent = 0;
+	u32					mDepthImage = kNoImage;		// N64 address of the depth image the game uses
+	u32					mScreenDepth = kNoImage;	// ... of the image whose depth is in the PSP's depth buffer
+	u32					mSavedDepth = kNoImage;		// ... of the image whose depth was saved
+	bool				mSkipDrawing = false;
+
 #ifdef DAEDALUS_PSP
 	inline void			UpdateFogEnable()						{ if(gFogEnabled) mTnL.Flags.Fog ? sceGuEnable(GU_FOG) : sceGuDisable(GU_FOG); }
 	inline void			UpdateShadeModel()						{ sceGuShadeModel( mTnL.Flags.Shade ? GU_SMOOTH : GU_FLAT ); }
@@ -526,6 +573,12 @@ protected:
 bool CreateRenderer();
 void DestroyRenderer();
 extern BaseRenderer * gRenderer;
+
+// A tile's shift divides its texture coordinates, or multiplies them from 11 on
+inline f32 TileShiftScale( u32 shift )
+{
+	return shift <= 10 ? 1.0f / (f32)( 1 << shift ) : (f32)( 1 << ( 16 - shift ) );
+}
 
 inline s16 ApplyShift(s16 c, u8 shift)
 {

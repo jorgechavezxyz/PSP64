@@ -405,13 +405,13 @@ s32		IUIContext::DrawTextArea( s32 left, s32 top, u32 width, u32 height, const s
 {
 	// Word-wrapped by intraFont at the small UI scale.
 	const float	scale = UITheme::kSmallScale;
-	const s32	line_h = s32( CDrawText::GetFontHeight( mCurrentFont ) * scale ) + 2;
+	const s32	line_h = s32( CDrawText::GetFontHeight( mCurrentFont ) * scale ) + 1;
 	s32 y = top + line_h;
 	if( vertical_align == VA_BOTTOM )
 	{
 		y = top + s32( height ) - line_h;
 	}
-	const s32 lines = CDrawText::RenderColumn( mCurrentFont, left, y, width, scale, text, colour );
+	const s32 lines = CDrawText::RenderColumn( mCurrentFont, left, y, width, line_h, scale, text, colour );
 	return lines * line_h;
 }
 

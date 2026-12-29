@@ -136,7 +136,7 @@ void	Translate_Load( const std::filesystem::path& p_dir )
 
 	for (auto const& dir_entry : std::filesystem::directory_iterator(p_dir))
 	{
-		if (dir_entry.is_regular_file() && dir_entry.path().extension() == ".lng")
+		if (dir_entry.is_regular_file() && ( dir_entry.path().extension() == ".lng" || dir_entry.path().extension() == ".LNG" ))
 		{
 			std::string filename = dir_entry.path().stem().string();
 			gLanguage.push_back(filename);

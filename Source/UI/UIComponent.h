@@ -22,7 +22,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #define UI_UICOMPONENT_H_
 
 #include "Base/Types.h"
+#include "UITheme.h"
 #include <glm/glm.hpp>
+#include <vector>
 
 class CUIContext;
 
@@ -35,6 +37,8 @@ class CUIComponent
 		virtual void				Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons ) = 0;
 		virtual void				Render() = 0;
 		virtual bool				IsFinished() const			{ return true; }
+		// Footer hints: only the buttons that do something right now
+		virtual std::vector<UITheme::Hint>	GetHints() const	{ return {}; }
 
 	protected:
 		CUIContext *				mpContext;

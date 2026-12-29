@@ -120,6 +120,9 @@ void	CUIElementBag::DrawCentredVertically( CUIContext * context, s32 min_x, s32 
 
 void	CUIElementBag::SelectNext()
 {
+	if( mElements.empty() )
+		return;
+
 	s32 new_selection = mSelectedIdx + 1;
 	u32 count = 0;
 	while( static_cast<u32>( new_selection ) != mSelectedIdx && count <= mElements.size())
@@ -139,6 +142,9 @@ void	CUIElementBag::SelectNext()
 
 void CUIElementBag::SelectPrevious()
 {
+	if( mElements.empty() )
+		return;
+
 	s32 new_selection = mSelectedIdx - 1;
 	u32 count = 0;
 	while( static_cast<u32>( new_selection ) != mSelectedIdx && count <= mElements.size())

@@ -18,6 +18,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 #include <algorithm>
+#include <cstring>
 #include <fstream>
 
 #include "Base/Types.h"
@@ -63,6 +64,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 static const u32					gMaxFragmentCacheSize = (8192 + 1024); //Maximum amount of fragments in the cache
 static const u32					gMaxHotTraceMapSize = (2048 + TRACE_SIZE);
+static const u8						gForwardTargetThreshold = 64;
 static const u32					gHotTraceThreshold = 10;	//How many times interpreter has to loop a trace before it becomes hot and sent to dynarec
 
 
@@ -71,6 +73,18 @@ static const u32					gHotTraceThreshold = 10;	//How many times interpreter has t
 std::map< u32, u32 >				gHotTraceCountMap {};
 CFragmentCache						gFragmentCache {};
 static bool							gResetFragmentCache {false};
+
+// Traces used to start only at the target of a backward branch or where compiled code exits. Code that
+// the interpreter reached through forward branches alone was therefore never compiled, however often it
+// ran. Count those targets too: in a small table, because gHotTraceCountMap starts over when it is full.
+static const u32					kForwardTargetSlots = 4096;
+static u8							gForwardTargetCounts[ kForwardTargetSlots ] {};
+static bool							gDropMappedCode {false};		// Compiled code is not what is mapped there now
+static u32							gDropMappedStart {}, gDropMappedEnd {};
+static bool							gParkFragments {false};		// Invalidated by the game: keep what is still valid
+static const u32					kMaxParkRanges = 32;
+static u32							gParkRangeCount {};			// The same for only a part of memory
+static u32							gParkRanges[ kMaxParkRanges ][ 2 ] {};
 
 #ifdef DAEDALUS_DEBUG_DYNAREC
 std::map< u32, u32 >				gAbortedTraceReasons;
@@ -95,7 +109,41 @@ u32 gFragmentLookupSuccess {};
 //*****************************************************************************
 void  CPU_InvalidateICache()
 {
-	CPU_ResetFragmentCache();
+	gParkFragments = true;
+}
+
+//*****************************************************************************
+//	The game wrote back the whole data cache. Resident Evil 2 unpacks code over older code and does
+//	only this: on the N64 the old code has left the small instruction cache by then, but our compiled
+//	copy of it would stay for ever.
+//*****************************************************************************
+void  CPU_CheckOverwrittenCode()
+{
+	if( !gParkFragments && gFragmentCache.SampleIsStale() )
+	{
+		gParkFragments = true;
+	}
+}
+
+//*****************************************************************************
+//	Index_Invalidate_I: one cache line, which can hold code from any address
+//*****************************************************************************
+void  CPU_InvalidateICacheLine( u32 address )
+{
+	// osInvalICache clears the whole cache one line at a time. The code was written before the first
+	// line, so one flush covers the sweep: flushing for each of the 512 lines cost GoldenEye 39,000
+	// flushes at boot. Any gap in address or time (another sweep, an interrupt) flushes again.
+	static u32	next_address {};
+	static u32	last_count {};
+	const u32	count( gCPUState.CPUControl[C0_COUNT]._u32 );
+	const bool	same_sweep( address == next_address && count - last_count < 256 );
+
+	next_address = address + 0x20;
+	last_count = count;
+	if( !same_sweep )
+	{
+		gParkFragments = true;
+	}
 }
 
 //*****************************************************************************
@@ -124,9 +172,28 @@ bool				gSelectiveInvalidation = false;
 
 void  CPU_InvalidateICacheRange( u32 address, u32 length )
 {
-	if( gFragmentCache.ShouldInvalidateOnWrite( address, length ) )
+	const bool	mapped( gFragmentCache.HasMappedCode( address, address + length ) );
+	if( mapped || gFragmentCache.ShouldInvalidateOnWrite( address, length ) )
 	{
-		if( gSelectiveInvalidation && gPendingInvalidationCount < kMaxPendingInvalidations )
+		if( !gSelectiveInvalidation && !mapped && length != 0 && address >= 0x80000000 && address < 0xC0000000 )
+		{
+			u32 *	p_last( gParkRangeCount > 0 ? gParkRanges[ gParkRangeCount - 1 ] : nullptr );
+			if( p_last != nullptr && p_last[0] + p_last[1] == address )		// One cache line after the other
+			{
+				p_last[1] += length;
+			}
+			else if( gParkRangeCount < kMaxParkRanges )
+			{
+				gParkRanges[ gParkRangeCount ][0] = address;
+				gParkRanges[ gParkRangeCount ][1] = length;
+				gParkRangeCount++;
+			}
+			else
+			{
+				gParkFragments = true;
+			}
+		}
+		else if( gSelectiveInvalidation && gPendingInvalidationCount < kMaxPendingInvalidations )
 		{
 			gPendingInvalidations[gPendingInvalidationCount][0] = address;
 			gPendingInvalidations[gPendingInvalidationCount][1] = length;
@@ -134,10 +201,100 @@ void  CPU_InvalidateICacheRange( u32 address, u32 length )
 		}
 		else
 		{
-			// Too many separate writes: just flush everything
-			CPU_ResetFragmentCache();
+			gParkFragments = true;
 		}
 	}
+}
+
+//*****************************************************************************
+//	Safe point only: no fragment running, no trace being recorded
+//*****************************************************************************
+static void CPU_FlushFragments()
+{
+	memset( gForwardTargetCounts, 0, sizeof( gForwardTargetCounts ) );
+	gFragmentCache.Clear(); gBenchFragmentFlushes++;
+	gHotTraceCountMap.clear();		// Makes sense to clear this now, to get accurate usage stats
+	gParkFragments = false;
+	gParkRangeCount = 0;
+#ifdef DAEDALUS_ENABLE_OS_HOOKS
+	Patch_PatchAll();
+#endif
+}
+
+//*****************************************************************************
+//	The map only counts how often code that isn't compiled yet was reached, so the compiled code is still
+//	good when it is full. Throwing that away here made Banjo-Tooie compile everything again 20 times a
+//	second: right after a flush all its code is counted, which filled the map before most of it was hot.
+//	Keep the higher counts for the same reason.
+//*****************************************************************************
+static void CPU_TrimHotTraceMap()
+{
+	for( auto it = gHotTraceCountMap.begin(); it != gHotTraceCountMap.end(); )
+	{
+		if( it->second <= 2 )	it = gHotTraceCountMap.erase( it );
+		else					++it;
+	}
+	if( gHotTraceCountMap.size() > gMaxHotTraceMapSize / 2 )	gHotTraceCountMap.clear();
+}
+
+//	The code there may be new, and tracing starts at exactly the threshold
+static void CPU_ForgetCompileAttempts( u32 start, u32 end )
+{
+	for( auto it = gHotTraceCountMap.lower_bound( start ); it != gHotTraceCountMap.end() && it->first < end; )
+	{
+		if( it->second >= gHotTraceThreshold )	it = gHotTraceCountMap.erase( it );
+		else									++it;
+	}
+}
+
+static void CPU_ParkFragments()
+{
+	BENCH_SCOPE( BENCH_COMPILE );
+	gParkFragments = false;
+	gParkRangeCount = 0;
+	gBenchFlushReasons[0]++;
+#ifdef DAEDALUS_ENABLE_OS_HOOKS
+	if( Patch_NeedsUpdate() )
+	{
+		CPU_FlushFragments();
+		return;
+	}
+	// Nothing compiled except the OS function patches
+	if( gFragmentCache.GetTotalSize() < gNumOfOSFunctions )	return;
+	const bool	need_patches( Patch_NeedsPatchAll() );
+#else
+	const bool	need_patches( false );
+#endif
+	// Everything has to be compared when it is used next, not now: Bomberman 64 clears the cache first and
+	// writes its new code afterwards.
+	if( !need_patches && gFragmentCache.ParkAll() )
+	{
+		gBenchFragmentFlushes++; gBenchParks++;
+		gHotTraceCountMap.clear();
+	}
+	else
+	{
+		CPU_FlushFragments();
+	}
+}
+
+static void CPU_ParkRanges()
+{
+	BENCH_SCOPE( BENCH_COMPILE );
+	gBenchFlushReasons[0]++;
+#ifdef DAEDALUS_ENABLE_OS_HOOKS
+	if( Patch_NeedsUpdate() || Patch_NeedsPatchAll() )
+	{
+		CPU_ParkFragments();
+		return;
+	}
+#endif
+	for( u32 i = 0; i < gParkRangeCount; ++i )
+	{
+		gFragmentCache.ParkRange( gParkRanges[i][0], gParkRanges[i][1] );
+		CPU_ForgetCompileAttempts( gParkRanges[i][0], gParkRanges[i][0] + gParkRanges[i][1] );
+	}
+	gParkRangeCount = 0;
 }
 
 static void CPU_ProcessPendingInvalidations()
@@ -263,6 +420,25 @@ void	CPU_ResetFragmentCache()
 	gResetFragmentCache	= true;
 }
 
+// Compiled code is found by its virtual address. Castlevania: Legacy of Darkness and Goemon's Great Adventure
+// map one overlay after the other at the same address, and GoldenEye pages its code in and out. The handler
+// for TLB instructions is called from compiled code too, so leave that at once: it may be linked to the old code.
+void	CPU_CodeMapped( u32 start, u32 end )
+{
+	if( gDropMappedCode )
+	{
+		gDropMappedStart = std::min( gDropMappedStart, start );
+		gDropMappedEnd = std::max( gDropMappedEnd, end );
+	}
+	else if( gFragmentCache.HasStaleMappedCode( start, end ) )
+	{
+		gDropMappedCode = true;
+		gDropMappedStart = start;
+		gDropMappedEnd = end;
+		gCPUState.AddJob( CPU_CHANGE_CORE );
+	}
+}
+
 //*****************************************************************************
 // Keep executing instructions until there are other tasks to do (i.e. gCPUState.GetStuffToDo() is set)
 // Process these tasks and loop
@@ -304,7 +480,12 @@ template < bool DynaRec, bool TraceEnabled > void CPU_Go()
 				}
 #endif
 
+				const u32	aborted_address( gTraceRecorder.GetStartTraceAddress() );
 				gTraceRecorder.AbortTrace();		// Abort any traces that were terminated through an interrupt etc
+
+				// Let it become hot again. Tracing starts only when the count is exactly the threshold,
+				// so without this the code was interpreted until the next flush.
+				gHotTraceCountMap.erase( aborted_address );
 			}
 			CPU_SelectCore();
 		}
@@ -481,6 +662,29 @@ void CPU_HandleDynaRecOnBranch( bool backwards, bool trace_already_enabled )
 		{
 			CPU_ProcessPendingInvalidations();
 		}
+		if( gDropMappedCode )
+		{
+			gDropMappedCode = false;
+			if( gTraceRecorder.IsTraceActive() )
+			{
+				gTraceRecorder.AbortTrace();
+				change_core = true;
+			}
+			for( u32 address : gFragmentCache.ParkStaleMappedCode( gDropMappedStart, gDropMappedEnd ) )
+			{
+				// The new code at this address has to be able to become hot: tracing starts at exactly the threshold
+				const auto	it( gHotTraceCountMap.find( address ) );
+				if( it != gHotTraceCountMap.end() && it->second >= gHotTraceThreshold )	gHotTraceCountMap.erase( it );
+			}
+		}
+		if( gParkFragments && !gResetFragmentCache && !gTraceRecorder.IsTraceActive() )
+		{
+			CPU_ParkFragments();
+		}
+		if( gParkRangeCount != 0 && !gResetFragmentCache && !gTraceRecorder.IsTraceActive() )
+		{
+			CPU_ParkRanges();
+		}
 
 		#ifdef DAEDALUS_ENABLE_DYNAREC_PROFILE
 		DAEDALUS_ASSERT( gCPUState.Delay == NO_DELAY, "Why are we entering with a delay slot active?" );
@@ -492,6 +696,10 @@ void CPU_HandleDynaRecOnBranch( bool backwards, bool trace_already_enabled )
 #else
 		CFragment * p_fragment( gFragmentCache.LookupFragmentQ( entry_address ) );
 #endif
+		if( p_fragment == nullptr && !gResetFragmentCache && gFragmentCache.HasParked() )
+		{
+			p_fragment = gFragmentCache.Unpark( entry_address );
+		}
 		if( p_fragment != nullptr )
 		{
 		#ifdef DAEDALUS_PROFILE_EXECUTION
@@ -519,7 +727,17 @@ void CPU_HandleDynaRecOnBranch( bool backwards, bool trace_already_enabled )
 		#ifdef DAEDALUS_PROFILE_EXECUTION
 			gFragmentLookupFailure++;
 		#endif
-			if( start_of_trace )
+			bool	hot_forward_target( false );
+			if( !start_of_trace && !gTraceRecorder.IsTraceActive() )
+			{
+				u8 &	count( gForwardTargetCounts[ ( entry_address >> 2 ^ entry_address >> 14 ) & ( kForwardTargetSlots - 1 ) ] );
+				if( ++count >= gForwardTargetThreshold )
+				{
+					count = 0;
+					hot_forward_target = true;
+				}
+			}
+			if( start_of_trace || hot_forward_target )
 			{
 				start_of_trace = false;
 
@@ -530,16 +748,12 @@ void CPU_HandleDynaRecOnBranch( bool backwards, bool trace_already_enabled )
 						gBenchFlushReasons[0]++;
 #ifdef DAEDALUS_ENABLE_OS_HOOKS
 						//Don't reset the cache if there is no fragment except OSHLE function stubs
-						if (gFragmentCache.GetCacheSize() >= gNumOfOSFunctions)
+						if (gFragmentCache.GetTotalSize() >= gNumOfOSFunctions)
 #else
 						if(true)
 #endif
 						{
-							gFragmentCache.Clear(); gBenchFragmentFlushes++;
-							gHotTraceCountMap.clear();		// Makes sense to clear this now, to get accurate usage stats
-#ifdef DAEDALUS_ENABLE_OS_HOOKS
-							Patch_PatchAll();
-#endif
+							CPU_FlushFragments();
 						}
 #ifdef DAEDALUS_DEBUG_CONSOLE
 						else
@@ -550,14 +764,10 @@ void CPU_HandleDynaRecOnBranch( bool backwards, bool trace_already_enabled )
 						gResetFragmentCache = false;
 					}
 
-					if( gFragmentCache.GetCacheSize() > gMaxFragmentCacheSize || gFragmentCache.IsCodeBufferNearlyFull() )
+					if( gFragmentCache.GetTotalSize() > gMaxFragmentCacheSize || gFragmentCache.IsCodeBufferNearlyFull() )
 					{
 						gBenchFlushReasons[ gFragmentCache.IsCodeBufferNearlyFull() ? 2 : 1 ]++;
-						gFragmentCache.Clear(); gBenchFragmentFlushes++;
-						gHotTraceCountMap.clear();		// Makes sense to clear this now, to get accurate usage stats
-#ifdef DAEDALUS_ENABLE_OS_HOOKS
-						Patch_PatchAll();
-#endif
+						CPU_FlushFragments();
 					}
 
 					// If there is no fragment for this target, start tracing
@@ -568,13 +778,9 @@ void CPU_HandleDynaRecOnBranch( bool backwards, bool trace_already_enabled )
 						#ifdef DAEDALUS_DEBUG_CONSOLE
 						DBGConsole_Msg( 0, "Hot trace cache hit %d, dumping", gHotTraceCountMap.size() );
 						#endif
-						gHotTraceCountMap.clear();
-						gFragmentCache.Clear(); gBenchFragmentFlushes++;
-#ifdef DAEDALUS_ENABLE_OS_HOOKS
-						Patch_PatchAll();
-#endif
+						CPU_TrimHotTraceMap();
 					}
-					else if( trace_count == gHotTraceThreshold )
+					else if( trace_count == gHotTraceThreshold || hot_forward_target )
 					{
 						//DBGConsole_Msg( 0, "Identified hot trace at [R%08x]! (size is %d)", gCPUState.CurrentPC, gHotTraceCountMap.size() );
 						gTraceRecorder.StartTrace( gCPUState.CurrentPC );
@@ -623,6 +829,9 @@ void Dynamo_Reset()
 	gHotTraceCountMap.clear();
 	gFragmentCache.Clear(); gBenchFragmentFlushes++;
 	gResetFragmentCache = false;
+	gParkFragments = false;
+	gParkRangeCount = 0;
+	gDropMappedCode = false;
 	gTraceRecorder.AbortTrace();
 #ifdef DAEDALUS_DEBUG_DYNAREC
 	gAbortedTraceReasons.clear();
@@ -646,7 +855,9 @@ void Dynamo_SelectCore()
 #else
 
 void CPU_ResetFragmentCache() {}
+void CPU_CodeMapped( u32 start [[maybe_unused]], u32 end [[maybe_unused]] ) {}
 void Dynamo_Reset() {}
+void CPU_CheckOverwrittenCode() {}
 void  CPU_InvalidateICacheRange( u32 address [[maybe_unused]], u32 length [[maybe_unused]] ) {}
 
 #endif //DAEDALUS_ENABLE_DYNAREC

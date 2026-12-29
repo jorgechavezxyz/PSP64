@@ -40,6 +40,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Ultra/ultra_R4300.h"
 #include "HLEAudio/AudioPlugin.h"
 #include "HLEGraphics/GraphicsPlugin.h"
+#include "HLEGraphics/DLParser.h"
 
 #ifdef DAEDALUS_W32
 #include <windows.h>
@@ -719,7 +720,16 @@ void MemoryUpdateSPStatus( u32 flags )
 	SP_STATUS_PAIR( SP_CLR_SIG7, SP_SET_SIG7, SP_STATUS_SIG7 )
 #undef SP_STATUS_PAIR
 
+	const bool was_running = ( Memory_SP_GetRegister( SP_STATUS_REG ) & SP_STATUS_HALT ) == 0;
 	Memory_SP_SetRegisterBits( SP_STATUS_REG, ~clr_bits, set_bits );
+
+	// The task that runs may wait for one of these signals
+	if( was_running && !stop_rsp && DLParser_IsWaitingForSignal() )
+	{
+		if( DLParser_HasSignal() )
+			RSP_HLE_PollSuspended();
+		return;
+	}
 
 	//
 	// We execute the task here, after we've written to the SP status register.
@@ -753,12 +763,10 @@ void MemoryUpdateDP( u32 flags )
 	if (flags & DPC_CLR_FLUSH)					dpc_status &= ~DPC_STATUS_FLUSH;
 	if (flags & DPC_SET_FLUSH)					dpc_status |= DPC_STATUS_FLUSH;
 
-	/*
 	if (flags & DPC_CLR_TMEM_CTR)				Memory_DPC_SetRegister(DPC_TMEM_REG, 0);
 	if (flags & DPC_CLR_PIPE_CTR)				Memory_DPC_SetRegister(DPC_PIPEBUSY_REG, 0);
 	if (flags & DPC_CLR_CMD_CTR)				Memory_DPC_SetRegister(DPC_BUFBUSY_REG, 0);
 	if (flags & DPC_CLR_CLOCK_CTR)				Memory_DPC_SetRegister(DPC_CLOCK_REG, 0);
-	*/
 
 #ifdef DISPLAY_DPC_WRITES
 	if ( flags & DPC_CLR_XBUS_DMEM_DMA )		DBGConsole_Msg( 0, "DPC_CLR_XBUS_DMEM_DMA" );

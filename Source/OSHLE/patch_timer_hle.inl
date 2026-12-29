@@ -152,8 +152,8 @@ TEST_DISABLE_TIMER_FUNCS
 
 	u8 * pTimeBase	 = (u8 *)ReadAddress(VAR_ADDRESS(osSystemTimeHi));
 
-	QuickWrite32Bits(pTimeBase, 0x0, gGPR[REG_a1]._u32_0);	// TimeHi
-	QuickWrite32Bits(pTimeBase, 0x4, gGPR[REG_a0]._u32_0);	// TimeLo
+	QuickWrite32Bits(pTimeBase, 0x0, gGPR[REG_a0]._u32_0);	// TimeHi
+	QuickWrite32Bits(pTimeBase, 0x4, gGPR[REG_a1]._u32_0);	// TimeLo
 
 	return PATCH_RET_JR_RA;
 }
@@ -172,9 +172,10 @@ TEST_DISABLE_TIMER_FUNCS
 
 	u32 count	   = gCPUState.CPUControl[C0_COUNT]._u32;
 
-	TimeLo += count - LastCount;		// Increase by elapsed time
+	const u32 elapsed = count - LastCount;
 
-	if (LastCount > count)				// If an overflow has occurred, increase top timer
+	TimeLo += elapsed;
+	if (TimeLo < elapsed)				// Carry
 		TimeHi++;
 
 	gGPR[REG_v0]._s64 = (s64)(s32)TimeHi;

@@ -45,8 +45,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Input/InputManager.h"
 
 
-extern u32 HAVE_DVE;
-extern u32 PSP_TV_CABLE;
+extern int HAVE_DVE;
+extern int PSP_TV_CABLE;
 extern bool PSP_IS_SLIM;
 
 
@@ -181,7 +181,7 @@ namespace
 					std::filesystem::remove("rom.db");
 					ThreadSleepMs(1000);	//safety wait for s
 
-					gShowDialog->Render( mpContext,"Daedalus will exit now",true);
+					gShowDialog->Render( mpContext,"PSP64 will exit now",true);
 
 					exit(0);
 				}
@@ -193,7 +193,7 @@ namespace
 
 				ThreadSleepMs(1000);	//safety wait for s
 
-				gShowDialog->Render( mpContext,"Daedalus will exit now",true);
+				gShowDialog->Render( mpContext,"PSP64 will exit now",true);
 
 				exit(0);
 			}
@@ -272,6 +272,7 @@ class IGlobalSettingsComponent : public CGlobalSettingsComponent
 		// CUIComponent
 		virtual void				Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons );
 		virtual void				Render();
+		virtual std::vector<UITheme::Hint>	GetHints() const				{ return UITheme::ElementHints( mElements.GetSelectedElement() ); }
 
 	private:
 		CUIElementBag				mElements;
@@ -301,7 +302,7 @@ IGlobalSettingsComponent::IGlobalSettingsComponent( CUIContext * p_context )
 #if DAEDALUS_PSP
 	if (HAVE_DVE && PSP_TV_CABLE > 0)
 	{
-		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.TVEnable, "TV Output", "Whether to direct the video to the TV out.", "Yes", "No" ) );
+		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.TVEnable, "TV Output", "Whether to direct the video to the TV out. Restart PSP64 after turning this on.", "Yes", "No" ) );
 		mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.TVLaced, "TV Interlaced", "Whether the TV needs interlaced output.", "Yes", "No" ) );
 		mElements.Add(std::make_unique<CTVTypeSetting>( "TV Type", "The aspect ratio of the TV." ) );
 	}
@@ -323,7 +324,7 @@ IGlobalSettingsComponent::IGlobalSettingsComponent( CUIContext * p_context )
 	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.HighlightInexactBlendModes, "Highlight Inexact Blend Modes",	"Replace inexact blend modes with a placeholder texture.", "Yes", "No" ) );
 	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.CustomBlendModes, "Use Custom Blend Modes",	"Debugging tool to disable custom blendmodes.", "Yes", "No" ) );
 #endif
-	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.BatteryWarning, "Low Battery Warning",	"Whether to allow Daedalus to notify when the battery is low.", "Yes", "No" ) );
+	mElements.Add(std::make_unique<CBoolSetting>( &gGlobalPreferences.BatteryWarning, "Low Battery Warning",	"Whether to warn when the battery is low.", "Yes", "No" ) );
 	mElements.Add(std::make_unique<CColorSetting>( "GUI Color", "Accent colour used for the selection, tabs and scrollbars." ) );
 	mElements.Add(std::make_unique<CLanguage>( "Language", "Press X to load language" ) );
 	mElements.Add(std::make_unique<CResetSetting>( mpContext, "Reset Settings", "Will guide you to reset preferences to default, and hle cache files. Note : emulator will exit if resetting settings" ) );
@@ -338,11 +339,14 @@ void	IGlobalSettingsComponent::Update( float elapsed_time [[maybe_unused]], cons
 {
 	if(old_buttons != new_buttons)
 	{
-		if( new_buttons & PSP_CTRL_UP )
+		// Newly pressed only: a held button must not act again when another one changes
+		const u32 pressed = new_buttons & ~old_buttons;
+
+		if( pressed & PSP_CTRL_UP )
 		{
 			mElements.SelectPrevious();
 		}
-		if( new_buttons & PSP_CTRL_DOWN )
+		if( pressed & PSP_CTRL_DOWN )
 		{
 			mElements.SelectNext();
 		}
@@ -351,15 +355,15 @@ void	IGlobalSettingsComponent::Update( float elapsed_time [[maybe_unused]], cons
 		auto element =   mElements.GetSelectedElement();
 		if( element != NULL )
 		{
-			if( new_buttons & PSP_CTRL_LEFT )
+			if( pressed & PSP_CTRL_LEFT )
 			{
 				element->OnPrevious();
 			} 
-			if( new_buttons & PSP_CTRL_RIGHT )
+			if( pressed & PSP_CTRL_RIGHT )
 			{
 				element->OnNext();
 			}
-			if( new_buttons & (PSP_CTRL_CROSS|PSP_CTRL_START) )
+			if( pressed & (PSP_CTRL_CROSS|PSP_CTRL_START) )
 			{
 				element->OnSelected();
 			}

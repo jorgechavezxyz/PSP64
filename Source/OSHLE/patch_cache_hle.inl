@@ -75,6 +75,7 @@ u32 Patch_osWritebackDCacheAll()
 {
 TEST_DISABLE_CACHE_FUNCS
 	//DBGConsole_Msg(0, "osWritebackDCacheAll()");
+	CPU_CheckOverwrittenCode();
 
 	return PATCH_RET_JR_RA;
 }

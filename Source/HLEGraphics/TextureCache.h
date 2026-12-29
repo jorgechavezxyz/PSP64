@@ -65,6 +65,9 @@ public:
 
 private:
 	CachedTexture * GetOrCreateCachedTexture(const TextureInfo & ti);
+	void		Remove( u32 index );
+	bool		EvictOldest();
+	void		MakeRoomFor( CachedTexture * texture );
 
 	//
 	//	We implement a 2-way skewed associative cache.

@@ -19,32 +19,49 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "Base/Types.h"
 
-
-#include "Interface/ConfigOptions.h"
-#include "Debug/DBGConsole.h"
 #include "HLEAudio/AudioBuffer.h"
 #include "System/Thread/Thread.h"
+#include "System/Timing/Timing.h"
+
+#include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <fstream>
 
-#ifdef DAEDALUS_PSP
-#include "SysPSP/Utility/CacheUtil.h"
-#endif
+static u32 GetTicks() {
+  u64 now = 0;
+  NTiming::GetPreciseTime(&now);
+  return (u32)now;
+}
+
+// Length of the fades around a gap: a sudden stop or start is heard as a click.
+static const u32 kFadeSamples = 64;
+// After a gap, sound starts again with this much queued. Starting sooner would run dry again
+// at once, and many short gaps sound worse than one longer one.
+static const u32 kRefillSamples = 2048;
+// Usual size of a Drain (pspaudiolib)
+static const u32 kDrainSamples = 1024;
+// If nothing is played for this long the sound output has stopped: drop samples, don't hang.
+static const u32 kStuckMs = 250;
 
 CAudioBuffer::CAudioBuffer(u32 buffer_size)
-    : mBufferBegin(new Sample[buffer_size]),
+    : mBufferBegin(new Sample[buffer_size]()),
       mBufferEnd(mBufferBegin + buffer_size), mReadPtr(mBufferBegin),
-      mWritePtr(mBufferBegin) {}
+      mWritePtr(mBufferBegin), mDrainTime(0), mTicksPerSec(0),
+      mQueueLimit(buffer_size - 1), mRateMatch(false), mLastIn{0, 0},
+      mPhase(1 << 16), mAvgQueued(buffer_size - 1),
+      mStuckAt(nullptr), mLastOut{0, 0}, mRefilling(true), mFadeIn(0), mHeldQueue(0) {
+  u64 frequency = 0;
+  if (NTiming::GetPreciseFrequency(&frequency))
+    mTicksPerSec = (u32)frequency;
+#ifdef DAEDALUS_AUTOLOAD
+  mGaps = mGapSamples = mSleptMs = 0;
+#endif
+}
 
 CAudioBuffer::~CAudioBuffer() { delete[] mBufferBegin; }
 
 u32 CAudioBuffer::GetNumBufferedSamples() const {
-  // Todo: Check Cache Routines
-  // #ifdef DAEDALUS_PSP
-  // 	dcache_wbinv_all();
-  // #endif
-
-  // Safe? What if we read mWrite, and then mRead moves to start of buffer?
   s32 diff = mWritePtr - mReadPtr;
 
   if (diff < 0) {
@@ -54,157 +71,184 @@ u32 CAudioBuffer::GetNumBufferedSamples() const {
   return diff;
 }
 
-void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
-                              u32 frequency, u32 output_freq) {
-#ifdef DAEDALUS_ENABLE_ASSERTS
-  DAEDALUS_ASSERT(frequency <= output_freq, "Input frequency is too high");
-#endif
+// Sleeps until no more than max_queued samples are waiting. Returns false if they aren't
+// being played.
+bool CAudioBuffer::WaitForQueue(u32 max_queued) {
+  u32 queued = GetNumBufferedSamples();
+  u32 stuck_ms = 0;
 
-#ifdef DAEDALUS_DEBUG_AUDIO
-std::ofstream fh;
- 
- if (!fh.is_open())
- {
-  fh.open("audio_in.raw",  std::ios::binary);
-fh.write(reinterpret_cast<const char*>(samples), sizeof(Sample) * num_samples);
-fh.flush();
- }
-#endif 
-// clear the Cache
-#ifdef DAEDALUS_PSP
-// sceKernelDcacheWritebackInvalidateAll();
-#endif
-  const Sample *read_ptr(
-      mReadPtr); // No need to invalidate, as this is uncached/volatile
-  Sample *write_ptr(mWritePtr);
-
-  //
-  //	'r' is the number of input samples we progress through for each output
-  //sample. 	's' keeps track of how far between the current two input samples we
-  //are. 	We increment it by 'r' for each output sample we generate. 	When it
-  //reaches 1.0, we know we've hit the next sample, so we increment in_idx 	and
-  //reduce s by 1.0 (to keep it in the range 0.0 .. 1.0) 	Principle is the same
-  //but rewritten to integer mode (faster & less ASM) //Corn
-
-  const s32 r = (frequency << 12) / output_freq;
-  s32 s = 0;
-  u32 in_idx = 0;
-  u32 output_samples = ((num_samples * output_freq) / frequency) - 1;
-
-  for (u32 i = output_samples; i != 0; i--) {
-#ifdef DAEDALUS_ENABLE_ASSERTS
-    DAEDALUS_ASSERT(in_idx + 1 < num_samples,
-                    "Input index out of range - %d / %d", in_idx + 1,
-                    num_samples);
-#endif
-    //#if 0 // 1->Sine tone, 0->Normal
-    // static float c= 0.0f;
-    // c += 100.0f / 44100.0f;
-    // if( c >= 1.0f )
-    //  c-=1.f;
-    // s16 v( s16( SHRT_MAX * sinf( c * 3.141f*2 ) ) );
-    // Sample	out;
-    // s16 v = WriteCounter++;
-    // if( WriteCounter >= MAX_COUNTER )
-    // {
-    // 	printf( "Loop write\n" );
-    // 	WriteCounter = 0;
-    // }
-    // out.L = out.R = v;
-    //
-    // #else
-    // Resample in integer mode (faster & less ASM code) //Corn
-    Sample out;
-
-    out.L = samples[in_idx].L +
-            (((samples[in_idx + 1].L - samples[in_idx].L) * s) >> 12);
-    out.R = samples[in_idx].R +
-            (((samples[in_idx + 1].R - samples[in_idx].R) * s) >> 12);
-
-    s += r;
-    in_idx += s >> 12;
-    s &= 4095;
-    // #endif
-
-    write_ptr++;
-    if (write_ptr >= mBufferEnd)
-      write_ptr = mBufferBegin;
-
-    while (write_ptr == read_ptr) {
-      // The buffer is full - spin until the read pointer advances.
-      //    Note - spends a lot of time here if program is running
-      //    fast. This loop locks the speed to the playback rate
-      //    as the program winds up waiting for the buffer to empty.
-      // ToDo: Adjust Audio Frequency/ Look at Turok in this regard.
-      // We might want to put a Sleep in when executing on the SC?
-      // Give time to other threads when using SYNC mode.
-      // ThreadYield();
-
-      read_ptr = mReadPtr;
+  while (queued > max_queued) {
+    if (mReadPtr == mStuckAt)
+      return false; // still stopped: don't wait again for every block
+    if (stuck_ms >= kStuckMs) {
+      mStuckAt = mReadPtr;
+      return false;
     }
+    ThreadSleepMs(1);
+#ifdef DAEDALUS_AUTOLOAD
+    ++mSleptMs;
+#endif
+    const u32 now = GetNumBufferedSamples();
+    stuck_ms = (now == queued) ? stuck_ms + 1 : 0;
+    queued = now;
+  }
+  mStuckAt = nullptr;
+  return true;
+}
 
-    *write_ptr = out;
+// How much longer than normal to play the next block, 16.16. Follows the smoothed queue length,
+// so that one slow frame doesn't bend the pitch.
+u32 CAudioBuffer::UpdateStretch(u32 output_freq) {
+  static const u32 kOne = 1 << 16;
+  const s32 limit = mQueueLimit;
+
+  // Drain takes a large block at a time. Subtract what has been played of the last one, or the
+  // pitch would wobble with the steps.
+  s32 queued = std::min<s32>(GetNumBufferedSamples(), limit);
+  if (mTicksPerSec != 0) {
+    const u32 elapsed = GetTicks() - mDrainTime;
+    const u64 played = (u64)elapsed * output_freq / mTicksPerSec;
+    queued -= (s32)std::min<u64>(played, kDrainSamples);
   }
 
-  // Todo: Check Cache Routines
-  //  Ensure samples array is written back before mWritePtr
-  // dcache_wbinv_range_unaligned( mBufferBegin, mBufferEnd );
+  mAvgQueued += (queued - mAvgQueued) / 32;
 
-  mWritePtr = write_ptr; // Needs cache wbinv
+  if (!mRateMatch || limit < 2)
+    return kOne;
+  // Normal speed down to 2/3 of the limit, half speed at 1/6 of it
+  const s32 range = limit / 2;
+  const s32 missing = std::clamp<s32>(limit * 2 / 3 - mAvgQueued, 0, range);
+  return kOne + (u32)missing * kOne / range;
+}
+
+void CAudioBuffer::AddSamples(const Sample *samples, u32 num_samples,
+                              u32 frequency, u32 output_freq) {
+#ifdef DAEDALUS_DEBUG_AUDIO
+  static std::ofstream fh("audio_in.raw", std::ios::binary);
+  fh.write(reinterpret_cast<const char *>(samples), sizeof(Sample) * num_samples);
+  fh.flush();
+#endif
+
+  if (num_samples == 0 || frequency == 0 || output_freq == 0)
+    return;
+
+  // Input samples we progress through for each output sample, 16.16
+  const u64 rate = ((u64)frequency << 16) / output_freq;
+  const u32 step = std::max<u32>((u32)((rate << 16) / UpdateStretch(output_freq)), 1);
+
+  if (!WaitForQueue(mQueueLimit))
+    return;
+
+  // Linear interpolation between a pair of input samples. The position and the last sample
+  // carry over from the previous block, so that blocks join without a click: input 0 is the
+  // last sample of the previous block, input n is samples[n - 1].
+  const u32 capacity = mBufferEnd - mBufferBegin;
+  Sample *write_ptr(mWritePtr);
+  u32 space = capacity - 1 - GetNumBufferedSamples();
+  u32 idx = mPhase >> 16;
+  u32 frac = mPhase & 0xFFFF;
+  const Sample last_in = mLastIn;
+
+  while (idx < num_samples) {
+    if (space == 0) {
+      // A block longer than the whole buffer: let what is done so far play first
+      std::atomic_thread_fence(std::memory_order_release);
+      mWritePtr = write_ptr;
+      if (!WaitForQueue(capacity / 2))
+        break;
+      space = capacity - 1 - GetNumBufferedSamples();
+    }
+
+    const Sample a = idx == 0 ? last_in : samples[idx - 1];
+    const Sample b = samples[idx];
+    const s32 s = frac >> 4; // 12 bits, so that the product fits 32
+    write_ptr->L = a.L + (((b.L - a.L) * s) >> 12);
+    write_ptr->R = a.R + (((b.R - a.R) * s) >> 12);
+
+    if (++write_ptr == mBufferEnd)
+      write_ptr = mBufferBegin;
+    --space;
+
+    frac += step;
+    idx += frac >> 16;
+    frac &= 0xFFFF;
+  }
+
+  mLastIn = samples[num_samples - 1];
+  mPhase = idx > num_samples ? ((idx - num_samples) << 16) | frac : frac;
+
+  std::atomic_thread_fence(std::memory_order_release); // samples before the pointer
+  mWritePtr = write_ptr;
 }
 
 u32 CAudioBuffer::Drain(Sample *samples, u32 num_samples) {
-// Todo: Check Cache Routines
-//  Ideally we could just invalidate this range?
-// clear the Cache
-#ifdef DAEDALUS_PSP
-// sceKernelDcacheWritebackInvalidateAll();
+  const Sample *read_ptr(mReadPtr);
+  const u32 queued = GetNumBufferedSamples();
+  std::atomic_thread_fence(std::memory_order_acquire);
+
+  // After a gap wait for enough samples, unless no more are coming (the end of a sound).
+  if (mRefilling) {
+    const bool growing = queued != mHeldQueue;
+    mHeldQueue = queued;
+    if (queued == 0 || (queued < kRefillSamples && growing)) {
+#ifdef DAEDALUS_AUTOLOAD
+      mGapSamples += num_samples;
 #endif
+      memset(samples, 0, num_samples * sizeof(Sample));
+      return 0;
+    }
+    mRefilling = false;
+    mFadeIn = kFadeSamples;
+  }
 
-  const Sample *read_ptr(mReadPtr); // No need to invalidate, as this is uncached/volatile
-  const Sample *write_ptr(mWritePtr); //
+  const u32 count = std::min(queued, num_samples);
+  const u32 first = std::min<u32>(count, mBufferEnd - read_ptr);
+  memcpy(samples, read_ptr, first * sizeof(Sample));
+  memcpy(samples + first, mBufferBegin, (count - first) * sizeof(Sample));
+  read_ptr += count;
+  if (read_ptr >= mBufferEnd)
+    read_ptr -= mBufferEnd - mBufferBegin;
 
-  Sample *out_ptr(samples);
-  u32 samples_required(num_samples);
+  std::atomic_thread_fence(std::memory_order_release); // copied before the space is reused
+  mDrainTime = GetTicks();
+  mReadPtr = read_ptr;
 
-  while (samples_required > 0) {
-    // Check if empty
-    if (read_ptr == write_ptr)
-      break;
+  u32 fade_in = mFadeIn;
+  for (u32 i = 0; i < count && fade_in > 0; ++i, --fade_in) {
+    const s32 gain = kFadeSamples - fade_in;
+    samples[i].L = samples[i].L * gain / (s32)kFadeSamples;
+    samples[i].R = samples[i].R * gain / (s32)kFadeSamples;
+  }
+  mFadeIn = fade_in;
 
-    *out_ptr++ = *read_ptr++;
+  if (count > 0)
+    mLastOut = samples[count - 1];
 
-    if (read_ptr >= mBufferEnd)
-      read_ptr = mBufferBegin;
-
-    samples_required--;
+  if (count < num_samples) {
+    // Ran dry: fade out from the last sample, then silence
+    const Sample last = mLastOut;
+    const u32 missing = num_samples - count;
+    const u32 fade = std::min(missing, kFadeSamples);
+    for (u32 i = 0; i < fade; ++i) {
+      const s32 gain = kFadeSamples - 1 - i;
+      samples[count + i].L = last.L * gain / (s32)kFadeSamples;
+      samples[count + i].R = last.R * gain / (s32)kFadeSamples;
+    }
+    memset(samples + count + fade, 0, (missing - fade) * sizeof(Sample));
+    mLastOut = {0, 0};
+    mRefilling = true;
+    mHeldQueue = 0;
+#ifdef DAEDALUS_AUTOLOAD
+    ++mGaps;
+    mGapSamples += missing;
+#endif
   }
 
 #ifdef DAEDALUS_DEBUG_AUDIO
-std::ofstream fh;
-
- if (!fh.is_open())
- {
-  fh.open("audio_out.raw",  std::ios::binary);
-  fh.write(reinterpret_cast<const char*>(samples), sizeof(Sample) * num_samples - samples_required);
+  static std::ofstream fh("audio_out.raw", std::ios::binary);
+  fh.write(reinterpret_cast<const char *>(samples), sizeof(Sample) * num_samples);
   fh.flush();
- }
-#endif 
-  mReadPtr = read_ptr; // No need to invalidate, as this is uncached
-// clear the Cache
-#ifdef DAEDALUS_PSP
-// sceKernelDcacheWritebackInvalidateAll();
 #endif
-  //
-  //	If there weren't enough samples, zero out the buffer
-  //	FIXME(strmnnrmn): Unnecessary on OSX...
-  //
-  if (samples_required > 0) {
-    // DBGConsole_Msg( 0, "Buffer underflow (%d samples)\n", samples_required );
-    // printf( "Buffer underflow (%d samples)\n", samples_required );
-    memset(out_ptr, 0, samples_required * sizeof(Sample));
-  }
 
-  // Return the number of samples written
-  return num_samples - samples_required;
+  return count;
 }

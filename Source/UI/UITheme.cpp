@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Interface/Preferences.h"
 #include "Graphics/NativeTexture.h"
 #include "UI/UIContext.h"
+#include "UI/UIElement.h"
 #include "UI/UITheme.h"
 
 namespace UITheme
@@ -79,23 +80,25 @@ static void DrawStatus( CUIContext * ctx )
 }
 
 
-void DrawTabHeader( CUIContext * ctx, const char * const * tabs, const bool * enabled, u32 num_tabs, s32 active )
+void DrawTabHeader( CUIContext * ctx, const char * const * tabs, u32 num_tabs, s32 active )
 {
 	ctx->DrawRect( 0, 0, SCREEN_WIDTH, kHeaderH, Bar() );
 	ctx->DrawRect( 0, kHeaderH, SCREEN_WIDTH, 1, Rule() );
 
-	ctx->SetFontStyle( CUIContext::FS_REGULAR );
 	const s32 baseline = kHeaderH / 2 + 6 * multipler;
 	const s32 gap = 16 * multipler;
 	s32 x = kMarginX;
 
+	ctx->SetFontStyle( CUIContext::FS_HEADING );
+	ctx->DrawText( x, baseline + multipler, "PSP64", Accent() );
+	x += ctx->GetTextWidth( "PSP64" ) + gap;
+
+	ctx->SetFontStyle( CUIContext::FS_REGULAR );
 	for( u32 i = 0; i < num_tabs; ++i )
 	{
-		const bool is_enabled = enabled == nullptr || enabled[ i ];
 		const bool is_active = s32( i ) == active;
 		const s32 w = ctx->GetTextWidth( tabs[ i ] );
-		c32 colour = is_active ? TextSelected() : (is_enabled ? TextDim() : TextDisabled());
-		ctx->DrawText( x, baseline, tabs[ i ], colour );
+		ctx->DrawText( x, baseline, tabs[ i ], is_active ? TextSelected() : TextDim() );
 		if( is_active )
 		{
 			ctx->DrawRect( x - 2 * multipler, kHeaderH - 2 * multipler, w + 4 * multipler, 2 * multipler, Accent() );
@@ -115,18 +118,48 @@ void DrawTitleHeader( CUIContext * ctx, const char * title, const char * subtitl
 
 	ctx->SetFontStyle( CUIContext::FS_REGULAR );
 	const s32 baseline = kHeaderH / 2 + 6 * multipler;
-	const s32 title_w = ctx->GetTextWidth( title );
-	ctx->DrawText( kMarginX, baseline, title, TextSelected() );
+	// Long names are cut rather than drawn over each other or off the screen
+	const s32 room = SCREEN_WIDTH - 2 * kMarginX;
+	const std::string shown = FitText( ctx, title, room );
+	const s32 title_w = ctx->GetTextWidth( shown.c_str() );
+	ctx->DrawText( kMarginX, baseline, shown, TextSelected() );
 
-	if( subtitle != nullptr && subtitle[ 0 ] != '\0' )
+	const s32 sub_room = room - title_w - 12 * multipler;
+	if( subtitle != nullptr && subtitle[ 0 ] != '\0' && sub_room > 24 * multipler )
 	{
-		// Right-aligned, small; clipped on the left by the title if it is very long
-		const s32 sub_w = s32( ctx->GetTextWidth( subtitle ) * kSmallScale );
-		s32 sx = SCREEN_WIDTH - kMarginX - sub_w;
-		const s32 min_x = kMarginX + title_w + 12 * multipler;
-		if( sx < min_x ) sx = min_x;
-		ctx->DrawTextScale( sx, baseline - 1, kSmallScale, subtitle, TextDim() );
+		const std::string sub = FitText( ctx, subtitle, s32( sub_room / kSmallScale ) );
+		const s32 sub_w = s32( ctx->GetTextWidth( sub.c_str() ) * kSmallScale );
+		ctx->DrawTextScale( SCREEN_WIDTH - kMarginX - sub_w, baseline - 1, kSmallScale, sub, TextDim() );
 	}
+}
+
+
+std::string FitText( CUIContext * ctx, const std::string & text, s32 max_w )
+{
+	if( s32( ctx->GetTextWidth( text.c_str() ) ) <= max_w )
+		return text;
+
+	const s32 dots_w = ctx->GetTextWidth( "..." );
+	size_t lo = 0, hi = text.size();		// longest prefix that fits together with the dots
+	while( lo < hi )
+	{
+		const size_t mid = ( lo + hi + 1 ) / 2;
+		if( s32( ctx->GetTextWidth( text.substr( 0, mid ).c_str() ) ) + dots_w <= max_w )	lo = mid;
+		else																				hi = mid - 1;
+	}
+	while( lo > 0 && ( u8( text[ lo ] ) & 0xc0 ) == 0x80 )	--lo;		// not inside a UTF-8 character
+	while( lo > 0 && text[ lo - 1 ] == ' ' )				--lo;
+	return text.substr( 0, lo ) + "...";
+}
+
+
+std::vector<Hint> ElementHints( const CUIElement * element )
+{
+	if( element == nullptr || !element->IsSelectable() )
+		return {};
+	if( element->CanChange() )
+		return { { G_DPAD_LR, "Change" } };
+	return { { G_CROSS, "Select" } };
 }
 
 

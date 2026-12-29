@@ -35,6 +35,7 @@ class CSelectedRomComponent : public CUIComponent
 		static CSelectedRomComponent *	Create( CUIContext * p_context, std::function<void()> on_start_emulation );
 
 		virtual void					SetRomID( const RomID & rom_id ) = 0;
+		virtual const std::string &		GetRomName() const = 0;
 };
 
 #endif // UI_SELECTEDROMCOMPONENT_H_

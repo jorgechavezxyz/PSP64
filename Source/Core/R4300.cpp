@@ -32,6 +32,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Core/Dynamo.h"
 #include "Core/R4300.h"
 #include "Core/ROM.h"
+#include "Core/TLB.h"
 #include "Interface/ConfigOptions.h"
 #include "Debug/Registers.h"			// For REG_?? defines
 #include "Debug/DBGConsole.h"
@@ -214,7 +215,7 @@ static void R4300_SetFPRPointers()
 {
 	for( u32 i = 0; i < 32; ++i )
 	{
-		gFPRHi[i] = gFPRModeFR ? &gFPUHi[i] : &gCPUState.FPU[i]._u32 + 1;	// FR=0: as before, FPU[i+1]
+		gFPRHi[i] = (gFPRModeFR || (i & 1)) ? &gFPUHi[i] : &gCPUState.FPU[i]._u32 + 1;	// FR=0 even: FPU[i+1]. Odd i must not spill into register i+1
 	}
 }
 
@@ -324,6 +325,60 @@ inline void StoreFPR_Double( u32 reg, d64 value )
 
 inline s32 LoadFPR_Word( u32 reg ) { 	return gCPUState.FPU[reg]._s32; }
 inline void StoreFPR_Word( u32 reg, s32 value ) { gCPUState.FPU[reg]._s32 = value;}
+// For MTC1 and LWC1, which can write the upper half of a double alone: its lower half has to be real again first
+inline void StoreFPR_Half( u32 reg, s32 value )
+{
+#ifdef SIM_DOUBLES
+	if( (reg & 1) != 0 && gCPUState.FPU[reg-1]._u32 == SIMULATESIG && &FPR_HI( reg-1 ) == &gCPUState.FPU[reg]._u32 )
+		gCPUState.FPU[reg-1]._u32 = gCPUState.FPU[reg]._u32 << 29;
+#endif
+	gCPUState.FPU[reg]._s32 = value;
+}
+
+// Is op_code one of two instructions close together that read both halves of a double, as MFC1 or SWC1 do?
+// The compiler puts them next to each other, sometimes with one instruction in between.
+bool	R4300_ReadsBothHalves( u32 pc, OpCode op_code )
+{
+	const u32 *	p_code( pc - 0x80000000 < gRamSize ? reinterpret_cast< const u32 * >( g_pu8RamBase + ( pc - 0x80000000 ) ) : nullptr );
+	if( p_code == nullptr )
+	{
+		if( pc >= 0x80000000 && pc < 0xC0000000 )	return false;
+		bool		missing;
+		const u32	physical( TLBEntry::Translate( pc, missing ) );
+		if( missing || physical == 0 || physical >= gRamSize )	return false;
+		p_code = reinterpret_cast< const u32 * >( g_pu8RamBase + physical );
+	}
+	const bool	store( op_code.op == OP_SWC1 );
+	const u32	page( pc & 0xFFF );
+	for( s32 i = -2; i <= 2; ++i )
+	{
+		if( i == 0 || page + i * 4 > 0xFFF )	continue;		// The next page may not be mapped
+		OpCode	other;
+		other._u32 = p_code[ i ];
+		if( store )
+		{
+			if( other.op == OP_SWC1 && other.ft == ( op_code.ft ^ 1 ) && other.base == op_code.base )	return true;
+		}
+		else if( other.op == OP_COPRO1 && other.cop1_op == Cop1Op_MFC1 && other.fs == ( op_code.fs ^ 1 ) )	return true;
+	}
+	return false;
+}
+
+// Before MFC1 or SWC1 reads one half of a double that is kept as a float: make it a real double again. The marker
+// in the lower half can also be the integer 0x1234, so there both halves have to be read. Starshot and Top Gear
+// Hyper-Bike round down with a routine that masks the bits of both halves.
+static inline void	R4300_ExpandSimHalf( u32 reg, OpCode op_code )
+{
+#ifdef SIM_DOUBLES
+	const u32	lo( reg & ~1u );
+	if( gCPUState.FPU[lo]._u32 == SIMULATESIG && &FPR_HI( lo ) == &gCPUState.FPU[lo+1]._u32 &&
+		R4300_ReadsBothHalves( gCPUState.CurrentPC, op_code ) )
+	{
+		StoreFPR_Long( lo, LoadFPR_Long( lo ) );
+	}
+#endif
+}
+
 inline f32 LoadFPR_Single( u32 reg ) { return gCPUState.FPU[reg]._f32; }
 inline void StoreFPR_Single( u32 reg, f32 value ) { gCPUState.FPU[reg]._f32 = value; }
 
@@ -527,17 +582,8 @@ bool	R4300_InstructionHandlerNeedsPC( OpCode op_code )
 {
 	switch( op_code.op )
 	{
-	// FIXME: These can potentially trow if memory is accessed through a function call?! //Salvy
-	case OP_LWL:
-	case OP_SWL:
-	case OP_LWR:
-	case OP_SWR:
-	case OP_LDL:
-	case OP_LDR:
-	case OP_SDC1:
-	case OP_LDC1:
-		return false;
-
+	// Loads and stores are not listed: they can raise a TLB exception, which needs the PC (EPC) and
+	// must leave compiled code at once (LDC1/SDC1/SWL/SWR/LDL/LDR are interpreter calls in the dynarec).
 	case OP_ADDI:
 	case OP_ADDIU:
 	case OP_SLTI:
@@ -608,7 +654,12 @@ bool	R4300_InstructionHandlerNeedsPC( OpCode op_code )
 		return true;
 
 	case OP_COPRO0:
-		// Only ERET needs PC
+		// A write to Status or Cause can let a pending interrupt in, which has to be taken at once: if the same
+		// fragment disables interrupts again further on, it is lost (Indiana Jones waits in such a loop).
+		if( op_code.cop0_op == Cop0Op_MTC0 )
+			return op_code.fs == C0_SR || op_code.fs == C0_CAUSE;
+
+		// Of the others only ERET needs PC
 		return op_code.cop0tlb_funct == OP_ERET;
 
 	case OP_COPRO1:
@@ -747,6 +798,10 @@ static void  R4300_CoPro1_Disabled( R4300_CALL_SIGNATURE )
 		return;														\
 	}
 
+// A load that raises a TLB exception must leave its register alone: the handler maps the page and runs the load
+// again, and with "lw v0,4(v0)" the address would be gone (this stopped Turok 2 and Turok 3).
+#define R4300_LOAD_FAULTED()	gCPUState.IsJobSet( CPU_CHECK_EXCEPTIONS )
+
 // LL/LLD set LLAddr to bits 35:4 of the physical address (VR4300 manual; n64-systemtest ll_sc).
 // It is not cleared by ERET or SC, only the LLbit is.
 static void R4300_SetLLAddr( u32 address )
@@ -792,7 +847,7 @@ static void  R4300_LL( R4300_CALL_SIGNATURE )
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 3, false );
 	const u32 value = Read32Bits(address);
-	if( gCPUState.IsJobSet( CPU_CHECK_EXCEPTIONS ) )
+	if( R4300_LOAD_FAULTED() )
 		return;		// TLB exception: nothing loaded, no link
 	gGPR[op_code.rt]._s64 = (s64)(s32)value;
 	gCPUState.LLBit = 1;
@@ -806,7 +861,7 @@ static void  R4300_LLD( R4300_CALL_SIGNATURE )
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 7, false );
 	const u64 value = Read64Bits(address);
-	if( gCPUState.IsJobSet( CPU_CHECK_EXCEPTIONS ) )
+	if( R4300_LOAD_FAULTED() )
 		return;		// TLB exception: nothing loaded, no link
 	gGPR[op_code.rt]._u64 = value;
 	gCPUState.LLBit = 1;
@@ -1237,7 +1292,9 @@ static void  R4300_LB( R4300_CALL_SIGNATURE ) 			// Load Byte
 #endif
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 
-	gGPR[op_code.rt]._s64 = (s64)(s8)Read8Bits(address);
+	const u8 value = Read8Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	gGPR[op_code.rt]._s64 = (s64)(s8)value;
 }
 
 static void  R4300_LBU( R4300_CALL_SIGNATURE ) 			// Load Byte Unsigned -- Zero extend byte...
@@ -1249,7 +1306,9 @@ static void  R4300_LBU( R4300_CALL_SIGNATURE ) 			// Load Byte Unsigned -- Zero 
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate);
 
-	gGPR[op_code.rt]._u64 = (u64)(u8)Read8Bits(address);
+	const u8 value = Read8Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	gGPR[op_code.rt]._u64 = (u64)(u8)value;
 }
 
 static void  R4300_LH( R4300_CALL_SIGNATURE ) 		// Load Halfword
@@ -1261,7 +1320,9 @@ static void  R4300_LH( R4300_CALL_SIGNATURE ) 		// Load Halfword
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 1, false );
 
-	gGPR[op_code.rt]._s64 = (s64)(s16)Read16Bits(address);
+	const u16 value = Read16Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	gGPR[op_code.rt]._s64 = (s64)(s16)value;
 }
 
 static void  R4300_LHU( R4300_CALL_SIGNATURE )			// Load Halfword Unsigned -- Zero extend word
@@ -1273,7 +1334,9 @@ static void  R4300_LHU( R4300_CALL_SIGNATURE )			// Load Halfword Unsigned -- Ze
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 1, false );
 
-	gGPR[op_code.rt]._u64 = (u64)(u16)Read16Bits(address);
+	const u16 value = Read16Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	gGPR[op_code.rt]._u64 = (u64)(u16)value;
 }
 
 
@@ -1285,6 +1348,7 @@ static void  R4300_LWL( R4300_CALL_SIGNATURE ) 			// Load Word Left
 	#endif
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	u32 nMem = Read32Bits(address & ~0x3);
+	if( R4300_LOAD_FAULTED() )	return;
 	u32 nReg = gGPR[op_code.rt]._u32_0;
 
 #if 1 //1-> tighter code, 0->old way //Corn
@@ -1309,6 +1373,7 @@ static void  R4300_LDL( R4300_CALL_SIGNATURE )
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	u64 nMem = Read64Bits(address & ~0x7);
+	if( R4300_LOAD_FAULTED() )	return;
 
 	u64 nReg = gGPR[op_code.rt]._u64;
 #if 1 //1-> tighter code, 0->old way //Corn
@@ -1336,11 +1401,12 @@ static void  R4300_LWR( R4300_CALL_SIGNATURE ) 			// Load Word Right
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	u32 nMem = Read32Bits(address & ~0x3);
+	if( R4300_LOAD_FAULTED() )	return;
 
 	u32 nReg = gGPR[op_code.rt]._u32_0;
 
 #if 1 //1-> tighter code, 0->old way //Corn
-	nReg = (nReg & (~0 << ( ((address & 0x3) + 1) << 3))) | (nMem >> ((~address & 0x3) << 3));
+	nReg = (nReg & (0xFFFFFF00u << ((address & 0x3) << 3))) | (nMem >> ((~address & 0x3) << 3));	// mask is 0 at byte 3
 #else
 	switch (address % 4)
 	{
@@ -1361,6 +1427,7 @@ static void  R4300_LDR( R4300_CALL_SIGNATURE )
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	u64 nMem = Read64Bits(address & ~0x7);
+	if( R4300_LOAD_FAULTED() )	return;
 	u64 nReg = gGPR[op_code.rt]._u64;
 
 #if 1 //1-> tighter code, 0->old way //Corn
@@ -1389,7 +1456,9 @@ static void  R4300_LW( R4300_CALL_SIGNATURE ) 			// Load Word
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 3, false );
-	gGPR[op_code.rt]._s64 = (s64)(s32)Read32Bits(address);
+	const u32 value = Read32Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	gGPR[op_code.rt]._s64 = (s64)(s32)value;
 }
 
 static void  R4300_LWU( R4300_CALL_SIGNATURE ) 			// Load Word Unsigned
@@ -1398,7 +1467,9 @@ static void  R4300_LWU( R4300_CALL_SIGNATURE ) 			// Load Word Unsigned
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 3, false );
-	gGPR[op_code.rt]._u64 = (u64)(u32)Read32Bits(address);
+	const u32 value = Read32Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	gGPR[op_code.rt]._u64 = (u64)(u32)value;
 }
 
 static void  R4300_SW( R4300_CALL_SIGNATURE ) 			// Store Word
@@ -1551,7 +1622,7 @@ static void  R4300_CACHE( R4300_CALL_SIGNATURE )
 		// Index_Invalidate_I: the address only selects a cache line, which can hold code from
 		// anywhere in memory (osInvalICache uses this on 0x80000000-0x80003FFF for ranges of
 		// 16KB or more), so drop all compiled code at the next safe point.
-		CPU_InvalidateICache();
+		CPU_InvalidateICacheLine(address);
 	}
 	else if(dwCache == 0 && dwAction == 4)
 	{
@@ -1568,7 +1639,9 @@ static void  R4300_LWC1( R4300_CALL_SIGNATURE ) 				// Load Word to Copro 1 (FPU
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 3, false );
-	StoreFPR_Word( op_code.ft, Read32Bits(address) );
+	const u32 value = Read32Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	StoreFPR_Half( op_code.ft, value );
 }
 
 
@@ -1578,7 +1651,9 @@ static void  R4300_LDC1( R4300_CALL_SIGNATURE )				// Load Doubleword to Copro 1
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 7, false );
-	StoreFPR_Long( op_code.ft, Read64Bits(address));
+	const u64 value = Read64Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	StoreFPR_Long( op_code.ft, value);
 }
 
 
@@ -1588,7 +1663,9 @@ static void  R4300_LD( R4300_CALL_SIGNATURE ) 				// Load Doubleword
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 7, false );
-	gGPR[op_code.rt]._u64 = Read64Bits(address);
+	const u64 value = Read64Bits(address);
+	if( R4300_LOAD_FAULTED() )	return;
+	gGPR[op_code.rt]._u64 = value;
 }
 
 
@@ -1598,6 +1675,7 @@ static void  R4300_SWC1( R4300_CALL_SIGNATURE ) 			// Store Word From Copro 1
 
 	u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 	R4300_CHECK_ALIGN( address, 3, true );
+	R4300_ExpandSimHalf( op_code.ft, op_code );
 	Write32Bits(address, LoadFPR_Word(op_code.ft));
 }
 
@@ -2519,11 +2597,20 @@ static void R4300_TLBWrite( u32 i )
 
 	const u64 hi = R4300_GetCop0Wide( C0_ENTRYHI );
 	gTLBEntryHiWide[i] = hi;
+	const TLBEntry old = g_TLBs[i];
 
 	g_TLBs[i].UpdateValue(pagemask,
 						(u32)hi,
 						gCPUState.CPUControl[C0_ENTRYLO1]._u32 & 0x03FFFFFF,
 						gCPUState.CPUControl[C0_ENTRYLO0]._u32 & 0x03FFFFFF);
+
+	// Nothing to compare for a page that is only unmapped: that happens when it is mapped again
+	const TLBEntry & entry = g_TLBs[i];
+	if( ((entry.pfne | entry.pfno) & TLBLO_V) != 0 &&
+		(entry.hi != old.hi || entry.pfne != old.pfne || entry.pfno != old.pfno || entry.pagemask != old.pagemask) )
+	{
+		CPU_CodeMapped( entry.GetStart(), entry.GetEnd() );
+	}
 }
 
 static void  R4300_TLB_TLBR( R4300_CALL_SIGNATURE ) 				// TLB Read
@@ -2651,7 +2738,7 @@ static void  R4300_Cop1_MTC1( R4300_CALL_SIGNATURE )
 	R4300_CALL_MAKE_OP( op_code );
 
 	// Manual says top bits undefined after load
-	StoreFPR_Word( op_code.fs,  gGPR[ op_code.rt ]._s32_0 );
+	StoreFPR_Half( op_code.fs,  gGPR[ op_code.rt ]._s32_0 );
 }
 
 static void  R4300_Cop1_DMTC1( R4300_CALL_SIGNATURE )
@@ -2666,6 +2753,8 @@ static void  R4300_Cop1_DMTC1( R4300_CALL_SIGNATURE )
 static void  R4300_Cop1_MFC1( R4300_CALL_SIGNATURE )
 {
 	R4300_CALL_MAKE_OP( op_code );
+
+	R4300_ExpandSimHalf( op_code.fs, op_code );
 
 	// MFC1 in the manual says this is a sign-extended result
 	gGPR[ op_code.rt ]._s64 = (s64)(s32)LoadFPR_Word( op_code.fs );
@@ -3112,6 +3201,14 @@ static inline void R4300_Cop1_S_ToInt( OpCode op_code, u32 rm, bool to_long )
 
 static inline void R4300_Cop1_D_ToInt( OpCode op_code, u32 rm, bool to_long )
 {
+#ifdef SIM_DOUBLES
+	// 2147483647 kept as a float is rounded up to 2^31, which doesn't fit (Knockout Kings 2000 converts 0xFFFFFFFF)
+	if( !to_long && gCPUState.FPU[op_code.fs]._u32 == SIMULATESIG && FPR_HI( op_code.fs ) == 0x4F000000 )
+	{
+		R4300_Cop1_ToInt( op_code, 0x41DFFFFFFFC00000ULL, false, rm, false );
+		return;
+	}
+#endif
 	R4300_Cop1_ToInt( op_code, R4300_RawFPR_D( op_code.fs ), false, rm, to_long );
 }
 
@@ -3862,10 +3959,23 @@ static void  R4300_Cop1_D_NGT( R4300_CALL_SIGNATURE )
 
 #include "R4300_Jump.inl"		// Jump table
 
+//	R4300_SetSR swaps the FPU loads and stores in R4300Instruction when the game turns the FPU on or off. Compiled code
+//	keeps the handler it was compiled with, so it needs one that looks at Status.CU1 each time. Otherwise a fragment
+//	compiled with the FPU off raises Coprocessor Unusable for ever.
+static void  R4300_LWC1_Test( R4300_CALL_SIGNATURE )	{ R4300Instruction[ OP_LWC1 ]( R4300_CALL_ARGUMENTS ); }
+static void  R4300_LDC1_Test( R4300_CALL_SIGNATURE )	{ R4300Instruction[ OP_LDC1 ]( R4300_CALL_ARGUMENTS ); }
+static void  R4300_SWC1_Test( R4300_CALL_SIGNATURE )	{ R4300Instruction[ OP_SWC1 ]( R4300_CALL_ARGUMENTS ); }
+static void  R4300_SDC1_Test( R4300_CALL_SIGNATURE )	{ R4300Instruction[ OP_SDC1 ]( R4300_CALL_ARGUMENTS ); }
+
 CPU_Instruction	R4300_GetInstructionHandler( OpCode op_code )
 {
 	switch( op_code.op )
 	{
+	case OP_LWC1:	return R4300_LWC1_Test;
+	case OP_LDC1:	return R4300_LDC1_Test;
+	case OP_SWC1:	return R4300_SWC1_Test;
+	case OP_SDC1:	return R4300_SDC1_Test;
+
 	case OP_SPECOP:
 		return R4300SpecialInstruction[ op_code.spec_op ];
 

@@ -26,6 +26,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Debug/DBGConsole.h"
 #include "HLEGraphics/DLDebug.h"
 #include "HLEGraphics/RDPStateManager.h"
+#include "HLEGraphics/Microcode.h"
 #include "HLEGraphics/TMEM.h"
 #include "HLEGraphics/uCodes/UcodeDefs.h"
 #include "Utility/MathUtil.h"
@@ -128,13 +129,20 @@ void CRDPStateManager::LoadBlock(const SetLoadTile & load)
 	u32	tmem_lookup = (u32)(rdp_tile.tmem >> 4);
 
 	//Invalidate load info after current TMEM address to the end of TMEM (fixes Fzero and SSV) //Corn
+	// Copyright (C) 2026 jorgechavezxyz (PSP64)
+	// Only what it overwrites: World Driver Championship keeps the cars' reflection behind their other textures
+	const u32 bytes = ( ( load.sh - uls + 1 ) << g_TI.Size ) >> 1;
+	const u32 entries = ( bytes + 127 ) / 128;
+	const u32 kept = tmem_lookup + entries < 32 ? mValidEntryBits & ( ~0u << ( tmem_lookup + entries ) ) : 0;
 	ClearEntries( tmem_lookup );
+	mValidEntryBits |= kept;
 	SetValidEntry( tmem_lookup );
 
 	TimgLoadDetails & info = mTmemLoadInfo[ tmem_lookup ];
 	info.Address = address;
 	info.Pitch	 = ~0;
 	info.Swapped = swapped;
+	info.Bytes	 = bytes;
 
 
 #ifdef DAEDALUS_ACCURATE_TMEM
@@ -229,6 +237,7 @@ void CRDPStateManager::LoadTile(const SetLoadTile & load)
 	info.Address = address;
 	info.Pitch = pitch;
 	info.Swapped = false;
+	info.Bytes = ( ( load.th - ult ) / 4 + 1 ) * ( rdp_tile.line << ( g_TI.Size == G_IM_SIZ_32b ? 4 : 3 ) );
 
 #ifdef DAEDALUS_ACCURATE_TMEM
 	if (rdp_tile.line == 0)
@@ -314,6 +323,12 @@ void CRDPStateManager::LoadTlut(const SetLoadTile & load)
 
 	//Store address of PAL (assuming PAL is only stored in upper half of TMEM) //Corn
 	gTlutLoadAddresses[ (rdp_tile.tmem>>2) & 0x3F ] = ram_offset;
+
+	// Copyright (C) 2026 jorgechavezxyz (PSP64)
+	// Remember where each palette of 16 colours came from: World Driver Championship loads its cars' palettes together, then
+	// replaces the first. Rat Attack loads palette 15 alone.
+	for( u32 i = 1; i * 16 < count && i < 16; ++i )
+		gTlutLoadAddresses[ ( ( rdp_tile.tmem >> 2 ) + i * 4 ) & 0x3F ] = ram_offset + i * 32;
 #ifdef DAEDALUS_DEBUG_DISPLAYLIST
 	DL_PF("    TLut Addr[0x%08x] TMEM[0x%03x] Tile[%d] Count[%d] Format[%s] (%d,%d)->(%d,%d)",
 		ram_offset, rdp_tile.tmem, tile_idx, count, kTLUTTypeName[gRDPOtherMode.text_tlut], uls >> 2, ult >> 2, lrs >> 2, lrt >> 2);
@@ -363,6 +378,7 @@ const TextureInfo & CRDPStateManager::GetUpdatedTextureDescriptor( u32 idx )
 		u32		address;
 		u32		pitch;
 		bool	swapped;
+		u32		loaded = 0;		// Bytes, 0 if not known
 
 		//Check if tmem_lookup has a valid entry, if not we assume load was done on TMEM[0] and we add the offset //Corn
 		//Games that uses this is Fzero/Space station Silicon Valley/Animal crossing.
@@ -381,6 +397,7 @@ const TextureInfo & CRDPStateManager::GetUpdatedTextureDescriptor( u32 idx )
 			address = info.Address;
 			pitch  = info.Pitch;
 			swapped = info.Swapped;
+			loaded = info.Bytes;
 		}
 		
 
@@ -400,6 +417,47 @@ const TextureInfo & CRDPStateManager::GetUpdatedTextureDescriptor( u32 idx )
 		u16		tile_width  = GetTextureDimension( rdp_tilesize.GetWidth(),  rdp_tile.mask_s, rdp_tile.clamp_s );
 		u16		tile_height = GetTextureDimension( rdp_tilesize.GetHeight(), rdp_tile.mask_t, rdp_tile.clamp_t );
 
+		// Copyright (C) 2026 jorgechavezxyz (PSP64)
+		// A tile can be declared much larger than what fits in the 4 KB of texture memory: Tetrisphere's 44x44
+		// textures claim 345x345, and took 256 KB each on the PSP. Only the part that can hold texels is a texture.
+		// Dimensions that repeat set the period. They are halved for a piece cut out of a wider image, where the
+		// rest would come from outside the piece: 1080 Snowboarding draws its logos in strips of 8 texels that
+		// claim to repeat every 256x256. Not after a LoadBlock (the next line follows, as in TMEM), and not if the
+		// tile really is larger (Mario Tennis overlaps the lines of its court on purpose).
+		bool	mirror_s = EmulateMirror && rdp_tile.mirror_s;
+		if( rdp_tile.line != 0 )
+		{
+			const u32 tmem_lines = ( 512 - rdp_tile.tmem ) / rdp_tile.line;
+			const bool cut_out = pitch > u32( rdp_tile.line << ( rdp_tile.size == G_IM_SIZ_32b ? 4 : 3 ) );
+			const u32 line_texels = ( rdp_tile.line << 4 ) >> std::min<u32>( rdp_tile.size, G_IM_SIZ_16b );	// 32 bits: 16 in each half of TMEM
+			if( tile_width > line_texels && ( rdp_tile.clamp_s || rdp_tile.mask_s == 0 ) )
+				tile_width = (u16)line_texels;
+			else if( cut_out && rdp_tilesize.GetWidth() <= line_texels )
+				while( u32( tile_width >> 1 ) >= line_texels )	tile_width >>= 1;
+			// World Driver Championship's texts are 16 lines or fewer that claim to repeat every 512x64: 64 KB each, more
+			// than the PSP has for a whole menu. Halving the period changes nothing for the lines that were loaded.
+			if( gUcodeVersion == GBI_ZSORTBOSS && loaded != 0 )
+			{
+				const u32 line_bytes = rdp_tile.line << ( rdp_tile.size == G_IM_SIZ_32b ? 4 : 3 );
+				const u32 lines = ( loaded + line_bytes - 1 ) / line_bytes;
+				if( !rdp_tile.clamp_s && rdp_tile.mask_s != 0 )
+					while( u32( tile_width >> 1 ) >= line_texels )	tile_width >>= 1;
+				if( !rdp_tile.clamp_t && rdp_tile.mask_t != 0 )
+					while( u32( tile_height >> 1 ) >= lines )	tile_height >>= 1;
+			}
+			// The PSP's textures end at 512: no room for the mirrored half (World Driver Championship's menus)
+			if( mirror_s && tile_width > 256 )
+			{
+				mirror_s = false;
+				if( cut_out )
+					while( u32( tile_width >> 1 ) >= line_texels )	tile_width >>= 1;
+			}
+			if( tmem_lines != 0 && tile_height > tmem_lines && ( rdp_tile.clamp_t || rdp_tile.mask_t == 0 ) )
+				tile_height = (u16)tmem_lines;
+			else if( cut_out && rdp_tilesize.GetHeight() <= tmem_lines )
+				while( u32( tile_height >> 1 ) >= tmem_lines )	tile_height >>= 1;
+		}
+
 #ifdef DAEDALUS_ACCURATE_TMEM
 		ti.SetTlutAddress( gTlutLoadAddresses[0] );
 		ti.SetLine( rdp_tile.line );
@@ -415,7 +473,7 @@ const TextureInfo & CRDPStateManager::GetUpdatedTextureDescriptor( u32 idx )
 		if(rdp_tile.size == G_IM_SIZ_4b)
 		{
 			const u32 tlut_idx0 = g_ROM.TLUT_HACK << 1;
-			const u32 tlut_idx1 = gTlutLoadAddresses[ rdp_tile.palette << tlut_idx0 ];
+			const u32 tlut_idx1 = gTlutLoadAddresses[ rdp_tile.palette << 2 ];
 
 			//If pointer == nullptr(=invalid entry) add offset to base address (TMEM[0] + offset)
 			if(tlut_idx1 == 0)
@@ -441,7 +499,7 @@ const TextureInfo & CRDPStateManager::GetUpdatedTextureDescriptor( u32 idx )
 		ti.SetTLutFormat( (ETLutFmt)gRDPOtherMode.text_tlut );
 		ti.SetSwapped( swapped );
 
-		ti.SetEmulateMirrorS( EmulateMirror && rdp_tile.mirror_s );
+		ti.SetEmulateMirrorS( mirror_s );
 		ti.SetEmulateMirrorT( EmulateMirror && rdp_tile.mirror_t );
 
 		// Hack - Extreme-G specifies RGBA/8 textures, but they're really CI8

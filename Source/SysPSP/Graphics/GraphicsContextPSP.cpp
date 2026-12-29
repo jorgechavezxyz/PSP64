@@ -19,8 +19,12 @@
 */
 
 
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 #include "UI/UIScript.h"
 #include "Base/Types.h"
+#include <string.h>
 #include <format>
 
 #include <pspgu.h>
@@ -36,6 +40,7 @@
 #include "Graphics/ColourValue.h"
 #include "Graphics/GraphicsContext.h"
 #include "Graphics/PngUtil.h"
+#include "HLEGraphics/CachedTexture.h"
 #include "SysPSP/Graphics/VideoMemoryManager.h"
 
 #include "UI/DrawText.h"
@@ -86,6 +91,7 @@ int pspDveMgrSetVideoOut(int, int, int, int, int, int, int);
 int HAVE_DVE = -1; // default is no DVE Manager
 int PSP_TV_CABLE = -1; // default is no cable
 int PSP_TV_LACED = 0; // default is not interlaced
+bool gTvBuffers = false; // the frame buffers are large enough for TV output
 
 static const ScePspIMatrix4 dither_matrixA =
 		{{-2, 1,-1, 2},
@@ -124,6 +130,12 @@ public:
 	void				UpdateFrame( bool wait_for_vbl );
 	void				GetScreenSize( u32 * width, u32 * height ) const;
 
+	bool				SaveScreenImage( bool previous );
+	bool				InstallScreenImage();
+	void				FreeScreenImage();
+	bool				SaveDepth();
+	bool				RestoreDepth();
+
 	void				SetDebugScreenTarget( ETargetSurface buffer );
 
 	void				ViewportType( u32 * d_width, u32 * d_height ) const;
@@ -142,6 +154,9 @@ private:
 	void *				save_disp_rel;
 	void *				save_draw_rel;
 	void *				save_depth_rel;
+
+	void *				mpScreenImage;		// RAM copy of a drawn screen, allocated on first use
+	void *				mpDepthImage;		// RAM copy of the depth buffer, allocated on first use
 
 	u32					mDumpNextScreen;
 };
@@ -165,6 +180,8 @@ template<> bool CSingleton< CGraphicsContext >::Create()
 IGraphicsContext::IGraphicsContext()
 :	mInitialised(false)
 ,	mpCurrentBackBuffer(nullptr)
+,	mpScreenImage(nullptr)
+,	mpDepthImage(nullptr)
 ,	mDumpNextScreen( false )
 {
 	mpBuffers[ 0 ] = nullptr;
@@ -191,6 +208,7 @@ IGraphicsContext::IGraphicsContext()
 IGraphicsContext::~IGraphicsContext()
 {
 	sceGuTerm();
+	FreeScreenImage();
 }
 
 //*****************************************************************************
@@ -350,6 +368,7 @@ void IGraphicsContext::UpdateFrame( bool wait_for_vbl )
 	}
 
 	mpCurrentBackBuffer = p_back;
+	gNumPresents++;
 
 	SetDebugScreenTarget( TS_BACKBUFFER );	//Used to print FPS and other stats
 
@@ -373,6 +392,88 @@ void IGraphicsContext::UpdateFrame( bool wait_for_vbl )
 	// Hack to semi-fix XG2, it uses setprimdepth for background and also does not clear zbuffer //Corn
 	//
 	if( g_ROM.GameHacks == EXTREME_G2 ) sceGuClear(GU_DEPTH_BUFFER_BIT | GU_FAST_CLEAR_BIT);	//Clear Zbuffer
+}
+
+//*****************************************************************************
+// Copyright (C) 2026 jorgechavezxyz (PSP64): keep a drawn screen as an image.
+// The GE does both the copy and the drawing from it, in list order; the CPU never touches the pixels.
+//*****************************************************************************
+bool IGraphicsContext::SaveScreenImage( bool previous )
+{
+	if( SCR_WIDTH != 480 )
+		return false;	// TV output: the picture is wider than a texture can be
+
+	if( mpScreenImage == nullptr )
+	{
+		mpScreenImage = memalign( 64, FRAME_SIZE );
+		if( mpScreenImage == nullptr )
+			return false;
+		memset( mpScreenImage, 0, FRAME_SIZE );
+		sceKernelDcacheWritebackInvalidateRange( mpScreenImage, FRAME_SIZE );
+	}
+
+	// With two display lists, the one being written is drawn after the next swap, so into the other buffer.
+	// The previous picture is always in the buffer that isn't drawn to: it is on display then.
+	void * target = mpCurrentBackBuffer;
+	if( gDoubleDisplayEnabled != previous )
+		target = ( target == mpBuffers[ 0 ] ) ? mpBuffers[ 1 ] : mpBuffers[ 0 ];
+	void * const vram = reinterpret_cast< u8 * >( sceGeEdramGetAddr() ) + reinterpret_cast< u32 >( target );
+
+	sceGuCopyImage( SCR_MODE, 0, 0, SCR_WIDTH, SCR_HEIGHT, BUF_WIDTH, vram, 0, 0, BUF_WIDTH, mpScreenImage );
+	sceGuTexSync();
+	sceGuTexFlush();
+	return true;
+}
+
+void IGraphicsContext::FreeScreenImage()
+{
+	free( mpScreenImage );
+	mpScreenImage = nullptr;
+	free( mpDepthImage );
+	mpDepthImage = nullptr;
+}
+
+// Raw copies: the depth buffer's pixels are not stored in screen order, so all 512 columns are needed
+bool IGraphicsContext::SaveDepth()
+{
+	if( SCR_WIDTH != 480 )
+		return false;
+
+	if( mpDepthImage == nullptr )
+	{
+		mpDepthImage = memalign( 64, DEPTH_SIZE );
+		if( mpDepthImage == nullptr )
+			return false;
+		sceKernelDcacheWritebackInvalidateRange( mpDepthImage, DEPTH_SIZE );
+	}
+
+	void * const vram = reinterpret_cast< u8 * >( sceGeEdramGetAddr() ) + reinterpret_cast< u32 >( save_depth_rel );
+	sceGuCopyImage( GU_PSM_5650, 0, 0, BUF_WIDTH, SCR_HEIGHT, BUF_WIDTH, vram, 0, 0, BUF_WIDTH, mpDepthImage );
+	sceGuTexSync();
+	return true;
+}
+
+bool IGraphicsContext::RestoreDepth()
+{
+	if( mpDepthImage == nullptr || SCR_WIDTH != 480 )
+		return false;
+
+	void * const vram = reinterpret_cast< u8 * >( sceGeEdramGetAddr() ) + reinterpret_cast< u32 >( save_depth_rel );
+	sceGuCopyImage( GU_PSM_5650, 0, 0, BUF_WIDTH, SCR_HEIGHT, BUF_WIDTH, mpDepthImage, 0, 0, BUF_WIDTH, vram );
+	sceGuTexSync();
+	return true;
+}
+
+bool IGraphicsContext::InstallScreenImage()
+{
+	if( mpScreenImage == nullptr || SCR_WIDTH != 480 )
+		return false;
+
+	// Only the first 272 lines exist: callers stay inside the screen
+	sceGuEnable( GU_TEXTURE_2D );
+	sceGuTexMode( SCR_MODE, 0, 0, 0 );
+	sceGuTexImage( 0, 512, 512, BUF_WIDTH, mpScreenImage );
+	return true;
 }
 
 //*****************************************************************************
@@ -414,7 +515,7 @@ void IGraphicsContext::SetDebugScreenTarget( ETargetSurface buffer )
 //*****************************************************************************
 void IGraphicsContext::ViewportType( u32 * d_width, u32 * d_height ) const
 {
-	if( gGlobalPreferences.TVEnable && PSP_TV_CABLE > 0)
+	if( gGlobalPreferences.TVEnable && gTvBuffers )
 	{
 		switch ( gGlobalPreferences.ViewportType )
 		{
@@ -550,6 +651,14 @@ void IGraphicsContext::SaveScreenshot( const std::filesystem::path filename, s32
 //*****************************************************************************
 void IGraphicsContext::DumpScreenShot()
 {
+#ifdef DAEDALUS_AUTOTEST
+	char test_path[160];
+	if( AutoTest_ScreenshotPath( test_path, sizeof( test_path ) ) )
+	{
+		SaveScreenshot( test_path, 0, 0, SCR_WIDTH == 720 ? 720 : 480, SCR_WIDTH == 720 ? 480 : 272 );
+		return;
+	}
+#endif
 	// Screenshots go to ScreenShots/<game name>/. Only "ScreenShots" used to be created, so every
 	// save into the per-game folder failed silently. Also strip characters FAT can't store.
 	std::string folder_name = g_ROM.settings.GameName;
@@ -582,7 +691,7 @@ void IGraphicsContext::DumpScreenShot()
 	u32		frame_width = 480;
 	u32		frame_height= 272;
 
-	if ( PSP_TV_CABLE > 0 )	// Tv Out
+	if ( SCR_WIDTH == 720 )	// Tv Out
 	{
 		frame_width = 720;
 		frame_height=  480;
@@ -609,7 +718,6 @@ void IGraphicsContext::StoreSaveScreenData()
 	int pixelformat;
 
 	void * buffer;
-	char pngbuffer[128*1024];
 
 
 	extern std::string	gSaveStateFilename;
@@ -623,7 +731,7 @@ void IGraphicsContext::StoreSaveScreenData()
 	u32		frame_height= 272;
 
 	// Not supported yet for tv out
-	if ( PSP_TV_CABLE > 0 )
+	if ( SCR_WIDTH == 720 )
 	{
 		//TODO
 		//frame_width = 720;
@@ -639,6 +747,22 @@ void IGraphicsContext::StoreSaveScreenData()
 	s32	y( (frame_height - display_height)/2 );
 
 	sceDisplayGetFrameBuf( &buffer, &bufferwidth, &pixelformat, 0 );
+
+	// Read a copy made by the GE, like SaveScreenshot: PPSSPP and JPCSP keep the frame on the host
+	// GPU. The reduced image goes after it (it was 128KB on the 256KB stack, with no set alignment).
+	const u32 frame_bytes = bufferwidth * ( pixelformat == PSP_DISPLAY_PIXEL_FORMAT_8888 ? 4 : 2 ) * frame_height;
+	u8 * const copy = static_cast< u8 * >( memalign( 64, frame_bytes + 128 * 1024 ) );
+	if( copy == nullptr )
+		return;		// a savestate without a picture
+	u8 * const pngbuffer = copy + frame_bytes;
+	static unsigned int __attribute__((aligned(16))) list[ 64 ];
+	sceKernelDcacheWritebackInvalidateRange( copy, frame_bytes );
+	sceGuStart( GU_DIRECT, list );
+	sceGuCopyImage( pixelformat, 0, 0, frame_width, frame_height, bufferwidth, buffer, 0, 0, bufferwidth, copy );
+	sceGuTexSync();
+	sceGuFinish();
+	sceGuSync( 0, 0 );
+	buffer = make_uncached_ptr( copy );
 
 	ETextureFormat		texture_format;
 	u32	bpp;
@@ -708,6 +832,7 @@ void IGraphicsContext::StoreSaveScreenData()
 		break;
 	}
 	PngSaveImage( pngfile, (void*)pngbuffer, nullptr, texture_format, pitch, display_width, display_height, false );
+	free( copy );
 }
 
 //*****************************************************************************
@@ -751,8 +876,10 @@ bool IGraphicsContext::Initialise()
 		SCR_MODE = GU_PSM_5650;
 	}
 
-	// compute and allocate buffers for largest possible frame
-	if ( PSP_TV_CABLE > 0 )
+	// TV sized buffers leave little VRAM for textures, and PSP_TV_CABLE is also set by headphones,
+	// so they are only made if "TV Output" was on when the program started.
+	gTvBuffers = gGlobalPreferences.TVEnable && PSP_TV_CABLE > 0;
+	if ( gTvBuffers )
 	{
 		BUF_WIDTH = 768;
 		SCR_WIDTH = 720;
@@ -765,14 +892,17 @@ bool IGraphicsContext::Initialise()
 	}
 
 	//Alloc all buffers with one call to save alloc list overhead //Corn
-	if ( PSP_TV_CABLE > 0 )
+	if ( gTvBuffers )
 	{
-		CVideoMemoryManager::Get()->Alloc( FRAME_SIZE + LACED_SIZE + DEPTH_SIZE, &draw_buffer, &is_videmem );
+		gTvBuffers = CVideoMemoryManager::Get()->Alloc( FRAME_SIZE + LACED_SIZE + DEPTH_SIZE, &draw_buffer, &is_videmem );
 		disp_buffer =  (void*)((u32)draw_buffer + FRAME_SIZE);
 		depth_buffer = (void*)((u32)draw_buffer + FRAME_SIZE + LACED_SIZE);
 	}
-	else
+	if ( !gTvBuffers )
 	{
+		BUF_WIDTH = 512;	// also if the TV buffers did not fit
+		SCR_WIDTH = 480;
+		SCR_HEIGHT = 272;
 		CVideoMemoryManager::Get()->Alloc( FRAME_SIZE + FRAME_SIZE + DEPTH_SIZE, &draw_buffer, &is_videmem );
 		disp_buffer =  (void*)((u32)draw_buffer + FRAME_SIZE);
 		depth_buffer = (void*)((u32)draw_buffer + FRAME_SIZE + FRAME_SIZE);
@@ -860,12 +990,12 @@ bool IGraphicsContext::Initialise()
 
 void IGraphicsContext::SwitchToChosenDisplay()
 {
-	if (PSP_TV_CABLE <= 0)
+	if (!gTvBuffers || !gGlobalPreferences.TVEnable)
 		return;
 
 	sceGuInit();
 
-	if ( gGlobalPreferences.TVEnable && PSP_TV_CABLE > 0)
+	if ( gGlobalPreferences.TVEnable && gTvBuffers )
 	{
 		BUF_WIDTH = 768;
 		SCR_WIDTH = 720;
@@ -927,7 +1057,7 @@ void IGraphicsContext::SwitchToChosenDisplay()
 
 void IGraphicsContext::SwitchToLcdDisplay()
 {
-	if (PSP_TV_CABLE <= 0)
+	if (SCR_WIDTH == 480)	// already on the LCD
 		return;
 
 	sceGuInit();

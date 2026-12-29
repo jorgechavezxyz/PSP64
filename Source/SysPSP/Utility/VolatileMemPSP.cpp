@@ -59,7 +59,8 @@ void* malloc_volatile_PSP(size_t size)
 //	printf("used memory %d of %d - %d\n", info.usmblks + info.uordblks, info.arena, malloc_p5_memory_used);
 
 
-	SceUID uid = sceKernelAllocPartitionMemory(5, "", PSP_SMEM_Low, size + 8, nullptr);
+	// 32 bytes (8 words) in front of the returned pointer hold the block's uid and size
+	SceUID uid = sceKernelAllocPartitionMemory(5, "", PSP_SMEM_Low, size + 32, nullptr);
 	if (uid >= 0)
 	{
 
@@ -76,9 +77,9 @@ void* malloc_volatile_PSP(size_t size)
 
 //		printf("*****failed to allocate %d byte from p5\n", size / 1024);
 #ifdef DAEDALUS_DEBUG_CONSOLE
-		DAEDALUS_ERROR("Failed to allocate %d bytes in volatile memory");
+		DAEDALUS_ERROR("Failed to allocate %d bytes in volatile memory", size);
 		#endif
-		return nullptr;
+		return malloc(size);	// free_volatile_PSP tells the two apart by address
 	}
 }
 
@@ -89,7 +90,7 @@ void free_volatile_PSP(void* ptr)
 {
 	if (!bVolatileMem)
 	{
-		_free_r(nullptr, ptr);
+		free(ptr);
 		return;
 	}
 
@@ -98,7 +99,7 @@ void free_volatile_PSP(void* ptr)
 
 	if (ptr >= (void*)0x08800000)
 	{
-		_free_r(nullptr, ptr);
+		free(ptr);
 	}
 	else
 	{

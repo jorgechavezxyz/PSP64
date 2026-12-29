@@ -18,7 +18,8 @@ inline bool IsAiDeviceBusy()
 {
 	u32 status = Memory_AI_GetRegister( AI_STATUS_REG );
 
-	if (status & (AI_STATUS_DMA_BUSY | AI_STATUS_FIFO_FULL))
+	// Like libultra: while one buffer plays, the next one can be queued (NHL Breakaway 99 waited forever)
+	if (status & AI_STATUS_FIFO_FULL)
 		return true;
 	else
 		return false;

@@ -25,6 +25,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Utility/MathUtil.h"
 #include "CodeGeneratorPSP.h"
 
+#include <malloc.h>
+#include <psputils.h>
 #include <psputilsforkernel.h>
 
 extern "C" { void _DaedalusICacheInvalidate( const void * address, u32 length ); }
@@ -42,19 +44,29 @@ struct SCodeBuffer
 	{
 	}
 
-	void	Initialise( u32 size)
+	bool	Initialise( u32 size)
 	{
 		mBufferPtr = 0;
 		mBufferSize = size;
-		mpBuffer = new u8[ size ];
+		mpBuffer = static_cast< u8 * >( memalign( 64, size ) );
+		if( mpBuffer == nullptr )
+		{
+			mBufferSize = 0;
+			return false;
+		}
+
+		// Code is written through the uncached mirror. Drop any dirty data cache lines left from
+		// this memory's previous use, or they are written back over the generated code later.
+		sceKernelDcacheWritebackInvalidateRange( mpBuffer, size );
+		return true;
 	}
 
 	void	Finalise()
 	{
-		sceKernelIcacheInvalidateRange( mpBuffer, mBufferPtr );
 		if (mpBuffer != nullptr)
 		{
-			delete [] mpBuffer;
+			sceKernelIcacheInvalidateRange( mpBuffer, mBufferPtr );
+			free( mpBuffer );
 			mpBuffer = nullptr;
 		}
 		mBufferPtr = 0;
@@ -149,14 +161,13 @@ bool	CCodeBufferManagerPSP::Initialise()
 {
 #ifdef DAEDALUS_DEBUG_DYNAREC
 	//Use 2MB for each code buffer. When debugging dynarec, additional spare memory is needed for storing info from dynarec.
-	mPrimaryBuffer.Initialise( 2 * 1024 * 1024 );
-	mSecondaryBuffer.Initialise( 2 * 1024 * 1024 );
+	return mPrimaryBuffer.Initialise( 2 * 1024 * 1024 ) &&
+		   mSecondaryBuffer.Initialise( 2 * 1024 * 1024 );
 #else
 	//Use 3MB for each code buffer
-	mPrimaryBuffer.Initialise( 3 * 1024 * 1024 );
-	mSecondaryBuffer.Initialise( 3 * 1024 * 1024 );
+	return mPrimaryBuffer.Initialise( 3 * 1024 * 1024 ) &&
+		   mSecondaryBuffer.Initialise( 3 * 1024 * 1024 );
 #endif
-	return true;
 }
 
 

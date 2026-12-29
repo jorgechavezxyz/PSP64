@@ -36,6 +36,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "System/SystemInit.h"
 #include "RomFile/RomFile.h"
 #include "System/CompressedStream.h"
+#include "Utility/AtomicFile.h"
 //
 //	SaveState code written initially by Lkb. Seems to be based about Project 64's
 //	savestate format, which is partially documented here: http://www.hcs64.com/usf/usf.txt
@@ -96,6 +97,11 @@ public:
 				remaining -= max_to_write;
 			}
 		}
+	}
+
+	bool Close()
+	{
+		return mStream.Close();
 	}
 
 	size_t write( const void * data, size_t size )
@@ -176,6 +182,11 @@ public:
 		}
 	}
 
+	bool IsComplete( u32 min_length )
+	{
+		return mStream.IsComplete( min_length );
+	}
+
 	size_t read(void* data, size_t size)
 	{
 		if( mStream.ReadData( data, size ) )
@@ -191,7 +202,9 @@ private:
 
 bool SaveState_SaveToFile( const std::filesystem::path &filename )
 {
-	SaveState_ostream_gzip stream( filename );
+	// Written beside the slot and swapped in, so a failed save keeps the old state
+	const std::filesystem::path temp( AtomicFile_TempName( filename ) );
+	SaveState_ostream_gzip stream( temp );
 
 	if( !stream.IsValid() )
 		return false;
@@ -253,11 +266,17 @@ bool SaveState_SaveToFile( const std::filesystem::path &filename )
 	stream.write( g_pMemoryBuffers[MEM_PIF_RAM], 0x40);
 	stream.write( g_pMemoryBuffers[MEM_RD_RAM], gRamSize);
 	stream.write_memory_buffer(MEM_SP_MEM);
-	return true;
+	if( !stream.Close() )
+	{
+		remove( temp.string().c_str() );
+		return false;
+	}
+	return AtomicFile_Commit( filename );
 }
 
 bool SaveState_LoadFromFile( const std::filesystem::path &filename )
 {
+	AtomicFile_Recover( filename );
 	SaveState_istream_gzip stream( filename );
 
 	if( !stream.IsValid() )
@@ -270,7 +289,8 @@ bool SaveState_LoadFromFile( const std::filesystem::path &filename )
 		DBGConsole_Msg(0, "Wrong magic number - savestate could be damaged or not in Daedalus/Project64 format" );
 		return false;
 	}
-	stream >> gRamSize;
+	u32 ram_size;
+	stream >> ram_size;
 	ROMHeader rom_header;
 	stream >> rom_header;
 	ROMFile::ByteSwap_3210(&rom_header, 64);
@@ -286,6 +306,17 @@ bool SaveState_LoadFromFile( const std::filesystem::path &filename )
 			new_rom_id.CRC[0], new_rom_id.CRC[1], new_rom_id.CountryID);
 		return false;
 	}
+
+	// Nothing of the running game is touched until the whole file is known to be good
+	if( (ram_size != MEMORY_4_MEG && ram_size != MEMORY_8_MEG) ||
+		!stream.IsComplete( ram_size + MemoryRegionSizes[MEM_SP_MEM] ) )
+	{
+		DBGConsole_Msg(0, "Savestate is truncated or damaged" );
+		return false;
+	}
+	// IsComplete rewound the file: skip the magic number, RAM size and header again
+	stream.skip( 4 + 4 + sizeof(ROMHeader) );
+	gRamSize = ram_size;
 
 	u32 count = 0;
 	stream >> count;
@@ -414,8 +445,8 @@ const std::string SaveState_GetRom( const std::filesystem::path &filename )
 {
 	SaveState_istream_gzip stream( filename );
 
-	// if( !stream.IsValid() )
-	// 	return nullptr;
+	if( !stream.IsValid() )
+		return std::string();
 
 	u32 value;
 	stream >> value;

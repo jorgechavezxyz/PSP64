@@ -1778,6 +1778,20 @@ void BlendMode_0x0015fea3f00ff23fLL( BLEND_MODE_ARGS )
 }
 
 
+// Mario Golf - Course
+//case 0x00115407f1ffca7eLL:
+//aRGB0: (Texel0       - 0           ) * Texel1       + 0
+//aA0  : (Env          - Shade       ) * Texel1       + Env
+//aRGB1: (Combined     - Texel0      ) * CombAlpha    + Texel0		(Texel0 is the second texture here)
+//aA1  : (0            - 0           ) * 0            + 1
+// The first texture only darkens the ground by a few percent. The second one is used, see IsTexture1Blend().
+void BlendMode_0x00115407f1ffca7eLL( BLEND_MODE_ARGS )
+{
+	details.ColourAdjuster.SetAOpaque();
+	sceGuTexFunc(GU_TFX_REPLACE,GU_TCC_RGB);
+}
+
+
 bool	IsInexactDefault( OverrideBlendModeFn Fn )
 {
 	return Fn == BlendMode_Generic;
@@ -1816,6 +1830,15 @@ OverrideBlendModeFn		LookupOverrideBlendModeForced( u64 mux )
 //*****************************************************************************
 // Inexact blendmodes, we find a match or try to guess a correct blending
 //*****************************************************************************
+// Mia Hamm Soccer - Ground
+//case 0x0060fec1fffe7339LL:
+//aRGB0: (1            - 0           ) * Texel0       + Shade
+//aA0  : (0            - 0           ) * 0            + Texel0
+void BlendMode_0x0060fec1fffe7339LL( BLEND_MODE_ARGS )
+{
+	sceGuTexFunc(GU_TFX_ADD,GU_TCC_RGBA);
+}
+
 OverrideBlendModeFn		LookupOverrideBlendModeInexact( u64 mux )
 {
 #ifdef DAEDALUS_DEBUG_DISPLAYLIST
@@ -1824,8 +1847,10 @@ OverrideBlendModeFn		LookupOverrideBlendModeInexact( u64 mux )
 	switch(mux)
 	{
 #define BLEND_MODE( x )		case (x):	return BlendMode_##x;
+			BLEND_MODE(0x0060fec1fffe7339LL); // Mia Hamm Soccer - Ground
 			BLEND_MODE(0x001114a7f3fffef8LL); // Sin and Punishment - Sky <----- Needs work
 			BLEND_MODE(0x001147fffffffe38LL); // Command & Conquer - Water
+			BLEND_MODE(0x00115407f1ffca7eLL); // Mario Golf - Course (see IsTexture1Blend)
 			//BLEND_MODE(0x00117e80f5fff438LL); // Paper Mario block texture partial fix
 			BLEND_MODE(0x00117ffffffefc38LL); // Quake 64 - Walls and ground
 			BLEND_MODE(0x0011fe2344fe7339LL); // Mortal Kombat 4 - Text

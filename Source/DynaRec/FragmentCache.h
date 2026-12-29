@@ -28,6 +28,7 @@ class	CJumpLocation;
 class	CCodeBufferManager;
 
 #include <map>
+#include <unordered_map>
 #include "DynaRec/AssemblyUtils.h"
 #include <vector>
 #include <array>
@@ -83,7 +84,24 @@ public:
 	void					InsertFragment( CFragment * p_fragment );
 
 	u32						GetCacheSize() const					{ return mFragments.size(); }
+	u32						GetTotalSize() const					{ return mFragments.size() + mParkedCount; }
 	void					Clear();
+
+	// The game invalidated the instruction cache. Instead of deleting everything, set the fragments
+	// aside: nothing can enter them until Unpark() has compared their code with memory, which is when
+	// a real N64 would fetch it again. Returns false, with nothing done, if too few can be kept.
+	bool					ParkAll();
+	// True if a sample of the compiled code (every 64th fragment, others each call) no longer matches memory.
+	bool					SampleIsStale() const;
+	// Puts only the fragments aside whose mapped code in this range changed. Returns their addresses.
+	std::vector< u32 >		ParkStaleMappedCode( u32 start, u32 end );
+	// Puts only the fragments aside that have code in this range of KSEG0. The rest stays linked.
+	u32						ParkRange( u32 address, u32 length );
+	// Is there code from TLB-mapped addresses in this range which isn't what is mapped there now?
+	bool					HasStaleMappedCode( u32 start, u32 end ) const;
+	bool					HasMappedCode( u32 start, u32 end ) const;
+	bool					HasParked() const						{ return mParkedCount != 0; }
+	CFragment *				Unpark( u32 address );
 
 #ifdef DAEDALUS_DEBUG_DYNAREC
 	void					DumpStats( const std::filesystem::path outputdir ) const;
@@ -119,7 +137,21 @@ private:
 	};
 	using FragmentVec = std::vector<SFragmentEntry>;
 
-	FragmentVec				mFragments;			// Sorted on Address
+	// The first mSortedCount are sorted on Address. New ones are added behind them and sorted in together:
+	// moving half of the list for each of thousands of fragments took most of the time to put them back.
+	static const u32		kMaxUnsorted = 64;
+	FragmentVec				mFragments;
+	u32						mSortedCount {0};
+	CFragment *				FindFragment( u32 address ) const;
+	void					SortFragments();		// Before going through all of them
+	FragmentVec				mParked;			// Sorted on Address. Null once taken out
+	u32						mParkedCount {0};
+	// Active fragments with code at TLB-mapped addresses, by 4KB page. GoldenEye writes TLB entries all the time.
+	using MappedPageMap = std::unordered_map< u32, std::vector< const CFragment * > >;
+	MappedPageMap			mMappedPages;
+	void					AddMapped( const CFragment * p_fragment );
+	void					RemoveMapped( const CFragment * p_fragment );
+	template< typename Visitor > bool	VisitMapped( u32 start, u32 end, Visitor visitor ) const;		// Until it returns true
 
 	u32						mMemoryUsage;
 	u32						mInputLength;
@@ -138,6 +170,9 @@ private:
 	using LinkedJumpMap = std::map< u32, std::vector< SLinkedJump > >;
 	LinkedJumpMap			mLinkedJumps;
 
+	void					ParkAddresses( const std::vector< u32 > & addresses );		// Sorted
+	void					UnlinkJumpsTo( u32 address );
+	void					UnlinkJumpsFrom( const CFragment * p_fragment );
 	void					LinkJump( u32 target_address, CJumpLocation jump, CCodeLabel target );
 
 	mutable u32				mCachedFragmentAddress;

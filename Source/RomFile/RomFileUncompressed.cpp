@@ -20,6 +20,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Base/Types.h"
 #include "RomFile/RomFileUncompressed.h"
 #include <iostream>
+#include <algorithm>
+#include <cstring>
 #include <system_error> // For std::error_code and std::system_category
 
 
@@ -129,20 +131,29 @@ bool	ROMFileUncompressed::ReadChunk( u32 offset, u8 * p_dst, u32 length )
     #ifdef DAEDALUS_ENABLE_ASSERTS
     // DAEDALUS_ASSERT( mFH != NULL, "Reading data when Open failed?" );
     #endif
-    // Try and read in data - reset to the specified offset
-    mFH.seekg(offset, std::ios::beg);
-    if (!mFH) {
-        std::cerr << "Failed to seek to offset " << offset << std::endl;
+    if (offset >= mRomSize) {
         return false;
     }
+    // The last chunk of a ROM that isn't a whole number of chunks is short: pad it with zeros
+    const u32 available = std::min<u32>(length, mRomSize - offset);
 
-    mFH.read(reinterpret_cast<char*>(p_dst), length);
-    if (mFH.gcount() != length) {
-        std::cerr << "Failed to read expected number of bytes from ReadChunk. Read " << mFH.gcount() << " out of " << length << std::endl;
-        return false;
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        // A failed read must not stick to the stream and fail every later one
+        mFH.clear();
+        mFH.seekg(offset, std::ios::beg);
+        mFH.read(reinterpret_cast<char*>(p_dst), available);
+        if (mFH && mFH.gcount() == available) {
+            memset(p_dst + available, 0, length - available);
+            // Apply the bytesswapping before returning the buffer
+            CorrectSwap(p_dst, length);
+            return true;
+        }
+        // The PSP drops open files when it suspends: open it again and retry once
+        mFH.close();
+        mFH.clear();
+        mFH.open(mFilename, std::ios::in | std::ios::binary);
     }
 
-    // Apply the bytesswapping before returning the buffer
-    CorrectSwap(p_dst, length);
-    return true;
+    std::cerr << "Failed to read ROM at offset " << offset << std::endl;
+    return false;
 }

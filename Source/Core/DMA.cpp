@@ -111,23 +111,29 @@ void DMA_SP_CopyToRDRAM()
 	DMA_SP_Transfer( true, SP_WR_LEN_REG );
 }
 
+static const s32	kSIDMADuration = 0x900;		// mupen64plus DEFAULT_SI_DMA_DURATION
+static const s32	kSISendDuration = 0x200;
+
 //*****************************************************************************
 // Copy 64bytes from DRAM to PIF_RAM
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+// Sending the commands is quick, the controllers only answer when the result is read. Forsaken's controller thread
+// waits for the send on the queue that also gets its requests: with a long send it took one for the interrupt.
 //*****************************************************************************
 void DMA_SI_CopyFromDRAM( )
 {
-	u32 mem  = Memory_SI_GetRegister(SI_DRAM_ADDR_REG) & 0x1fffffff;
+	u32 mem  = Memory_SI_GetRegister(SI_DRAM_ADDR_REG) & 0x00fffff8;	// 24-bit, 8-byte aligned
 	u32 * dst = (u32 *)g_pMemoryBuffers[MEM_PIF_RAM];
 	u32 * src = (u32 *)(g_pu8RamBase + mem);
 
 	DPF( DEBUG_MEMORY_PIF, "DRAM (0x%08x) -> PIF Transfer ", mem );
 
-	for(u32 i = 0; i < 16; i++)
+	for(u32 i = 0; i < 16 && mem + 64 <= gRamSize; i++)
 	{
 		dst[i] = BSWAP32(src[i]);
 	}
 
-	DMA_SI_ScheduleCompletion( false );
+	DMA_SI_ScheduleCompletion( false, kSISendDuration );
 }
 
 //*****************************************************************************
@@ -138,20 +144,20 @@ void DMA_SI_CopyToDRAM( )
 	// Check controller status!
 	CController::Get()->Process();
 
-	u32 mem = Memory_SI_GetRegister(SI_DRAM_ADDR_REG) & 0x1fffffff;
+	u32 mem = Memory_SI_GetRegister(SI_DRAM_ADDR_REG) & 0x00fffff8;	// 24-bit, 8-byte aligned
 	u32 * src = (u32 *)g_pMemoryBuffers[MEM_PIF_RAM];
 	u32 * dst = (u32 *)(g_pu8RamBase + mem);
 
 	DPF( DEBUG_MEMORY_PIF, "PIF -> DRAM (0x%08x) Transfer ", mem );
 
-	for(u32 i = 0; i < 16; i++)
+	for(u32 i = 0; i < 16 && mem + 64 <= gRamSize; i++)
 	{
 		dst[i] = BSWAP32(src[i]);
 	}
 
 	//Skipping this IRQ fixes allows Body Harvest, Nightmare Creatures and Cruisn' USA to boot
 	//(kept: the delayed interrupt below may make it unnecessary, but those games are untested)
-	DMA_SI_ScheduleCompletion( g_ROM.GameHacks == BODY_HARVEST );
+	DMA_SI_ScheduleCompletion( g_ROM.GameHacks == BODY_HARVEST, kSIDMADuration );
 }
 
 //*****************************************************************************
@@ -159,7 +165,6 @@ void DMA_SI_CopyToDRAM( )
 // controller stays busy and the SI interrupt arrives 0x900 cycles later instead of
 // immediately.
 //*****************************************************************************
-static const s32	kSIDMADuration = 0x900;		// mupen64plus DEFAULT_SI_DMA_DURATION
 static bool			gSISkipInterrupt = false;
 
 void DMA_SI_Complete()
@@ -171,7 +176,7 @@ void DMA_SI_Complete()
 		R4300_Interrupt_UpdateCause3();
 }
 
-void DMA_SI_ScheduleCompletion( bool skip_interrupt )
+void DMA_SI_ScheduleCompletion( bool skip_interrupt, s32 cycles )
 {
 	gSISkipInterrupt = skip_interrupt;
 
@@ -184,7 +189,7 @@ void DMA_SI_ScheduleCompletion( bool skip_interrupt )
 	if (!pending && gCPUState.NumEvents < MAX_CPU_EVENTS)
 	{
 		Memory_SI_SetRegisterBits(SI_STATUS_REG, SI_STATUS_DMA_BUSY);
-		CPU_AddEvent(kSIDMADuration, CPU_EVENT_SI);
+		CPU_AddEvent(cycles, CPU_EVENT_SI);
 	}
 	else
 	{
@@ -451,7 +456,10 @@ void DMA_PI_CopyToRDRAM()
 	Memory_PI_SetRegister(PI_WR_LEN_REG, 0x7F);
 
 	// mupen64plus cart_rom_dma_write: length/8 cycles for ROM, 0x1000 for SRAM/FlashRAM
-	DMA_PI_ScheduleCompletion( (cart_reg & 0x1fffffff) >= 0x10000000 ? pi_length_reg / 8 : 0x1000 );
+	// The N64 needs about 8.6 counts per byte with the usual cartridge timing. Games load faster without that, but
+	// Rat Attack needs its lower threads to run during its DMAs.
+	const u32 rom_cycles = g_ROM.settings.CartridgeSpeedDma ? pi_length_reg * 8 : pi_length_reg / 8;
+	DMA_PI_ScheduleCompletion( (cart_reg & 0x1fffffff) >= 0x10000000 ? rom_cycles : 0x1000 );
 }
 //*****************************************************************************
 //

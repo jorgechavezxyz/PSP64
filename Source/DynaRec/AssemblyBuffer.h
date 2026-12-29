@@ -33,6 +33,7 @@ class CAssemblyBuffer
 		:	mpCodeBuffer(nullptr)
 		,	mpWritePointer(nullptr)
 		,	mCurrentPos( 0 )
+		,	mLastLabelPos( 0 )
 		{
 		}
 
@@ -73,9 +74,14 @@ class CAssemblyBuffer
 		}
 
 		CCodeLabel			GetStartAddress() const										{ return CCodeLabel(&mpCodeBuffer[0]); }
-		CCodeLabel			GetLabel() const											{ return CCodeLabel(&mpCodeBuffer[mCurrentPos]); }
+		CCodeLabel			GetLabel()													{ mLastLabelPos = mCurrentPos; return CCodeLabel(&mpCodeBuffer[mCurrentPos]); }
 		CJumpLocation		GetJumpLocation() const										{ return CJumpLocation(&mpCodeBuffer[mCurrentPos]); }
 		u32					GetSize() const												{ return mCurrentPos; }
+
+		// For moving instructions that were just written. Code may jump to GetLastLabelPos().
+		u32					GetLastLabelPos() const										{ return mLastLabelPos; }
+		u32					ReadDWORD( u32 pos ) const									{ return *(const u32 *)(&mpWritePointer[pos]); }
+		void				RewindTo( u32 pos )											{ mCurrentPos = pos; }
 
 		void				SetBuffer( u8 * pbuffer )
 		{
@@ -86,12 +92,14 @@ class CAssemblyBuffer
 			//ToDo: Test this
 			//mpWritePointer = mpCodeBuffer;
 			mCurrentPos = 0;
+			mLastLabelPos = 0;
 		}
 
 protected:
 	u8 *					mpCodeBuffer;
 	u8 *					mpWritePointer;
 	u32						mCurrentPos;		// Current writing position in buffer
+	u32						mLastLabelPos;
 };
 
 #endif // DYNAREC_ASSEMBLYBUFFER_H_

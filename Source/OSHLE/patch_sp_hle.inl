@@ -316,10 +316,18 @@ TEST_DISABLE_SP_FUNCS
 // Which is already handled in Patch_osSpTaskLoad :)
 //Best example can be observed IN LoZ:OOT
 //
+// World Driver Championship's task takes this signal as "the second list is ready"
+static void SpTaskYield()
+{
+	if( DLParser_IsWaitingForSignal() )
+		MemoryUpdateSPStatus( SP_SET_SIG0 );
+}
+
 u32 Patch_osSpTaskYield_Mario()
 {
 TEST_DISABLE_SP_FUNCS
 
+	SpTaskYield();
 	gGPR[REG_v0]._s64 = 0;
 	return PATCH_RET_JR_RA;
 }
@@ -331,6 +339,7 @@ u32 Patch_osSpTaskYield_Rugrats()
 {
 TEST_DISABLE_SP_FUNCS
 
+	SpTaskYield();
 	gGPR[REG_v0]._s64 = 0;
 	return PATCH_RET_JR_RA;
 }

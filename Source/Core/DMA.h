@@ -36,7 +36,7 @@ void DMA_SP_CopyFromRDRAM();
 
 void DMA_SI_CopyFromDRAM();
 void DMA_SI_CopyToDRAM();
-void DMA_SI_ScheduleCompletion( bool skip_interrupt );
+void DMA_SI_ScheduleCompletion( bool skip_interrupt, s32 cycles );
 void DMA_SI_Complete();
 
 void DMA_AI_LenWritten();

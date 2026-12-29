@@ -18,6 +18,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 */
 
 
+#include "HLEAudio/AudioMEShared.h"
+#include "HLEAudio/AudioPlugin.h"
 #include "Base/Types.h"
 
 #include <pspdebug.h>
@@ -72,6 +74,9 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Utility/BatchTest.h"
 
 #include "Utility/ModulePSP.h"
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 #include "Interface/Preferences.h"
 #include "Utility/Profiler.h"
 #include "System/Thread/Thread.h"
@@ -132,6 +137,9 @@ extern "C" void StartupLog( const char * fmt, ... )
 // HOME menu (upstream never registered one).
 static int ExitCallback( int, int, void * )
 {
+#ifdef DAEDALUS_AUTOTEST
+	AutoTest_OnUserExit();
+#endif
 	sceKernelExitGame();
 	return 0;
 }
@@ -222,7 +230,7 @@ static bool	Initialize()
 	int model = kuKernelGetModel();
 	SLOG("kuKernelGetModel -> %d", model);
 	bool is_slim = model > 0;
-#ifdef DAEDALUS_AUTOLOAD
+#if defined(DAEDALUS_AUTOLOAD) || defined(DAEDALUS_AUTOTEST)
 	// Testing aid: PPSSPP does not implement kubridge, so allow forcing the Slim/Go code path.
 	if( FILE * f = fopen( "force_slim.txt", "r" ) ) { fclose( f ); is_slim = true; }
 #endif
@@ -238,10 +246,13 @@ static bool	Initialize()
 		SLOG("dvemgr load -> %08x", HAVE_DVE);
 		if (HAVE_DVE >= 0)
 			PSP_TV_CABLE = pspDveMgrCheckVideoOut();
-		if (PSP_TV_CABLE == 1)
-			PSP_TV_LACED = 1; // composite cable => interlaced
-		else if( PSP_TV_CABLE == 0 )
+		// This check answers 1 for headphones too, so it only offers the TV options: the display
+		// stays on the LCD, not interlaced, until SwitchToChosenDisplay() with "TV Output" on.
+		if( HAVE_DVE >= 0 && PSP_TV_CABLE <= 0 )
+		{
 			CModule::Unload( HAVE_DVE );	// Stop and unload dvemgr.prx since if no video cable is connected
+			HAVE_DVE = -1;					// nothing may call into it from here on
+		}
 	}
 
 // Crash screen: show the exception (EPC, registers) and offer to save exception.txt instead of
@@ -281,6 +292,9 @@ void HandleEndOfFrame()
 	DumpDynarecStats( elapsed_time );
 #endif
 
+#ifdef DAEDALUS_AUTOTEST
+	if( AutoTest_Active() ) return;		// No pause menu
+#endif
 	//Enter debug menu as soon as select is pressed
 	static u32 oldButtons = 0;
 	SceCtrlData pad;
@@ -302,6 +316,7 @@ void HandleEndOfFrame()
 
 	if(activate_pause_menu)
 	{
+		Save_Flush();	// the player may quit or switch off from here
 
 		CGraphicsContext::Get()->SwitchToLcdDisplay();
 		CGraphicsContext::Get()->ClearAllSurfaces();
@@ -329,6 +344,8 @@ void HandleEndOfFrame()
 
 
 #ifdef DAEDALUS_AUTOLOAD
+extern u32 gBenchFlushReasons[4];
+extern u32 Dynamo_GetFragmentCount();
 extern volatile u32 gAutoloadDLPC;
 extern volatile u32 gAutoloadDLCmd0;
 extern volatile u32 gAutoloadDLCmd1;
@@ -437,6 +454,7 @@ static void AutoloadDumpFramebuffer()
 	if( width == 0 || width > 1024 || type < 2 ) return;
 	u32 bpp    = type == 2 ? 2 : 4;
 	u32 height = width <= 320 ? 240 : 480;
+	origin &= ~( bpp - 1 );	// games park VI_ORIGIN on odd addresses before the first frame; a PSP faults on those reads
 	if( origin + width * height * bpp > gRamSize ) return;
 	char fb_name[32];
 	snprintf( fb_name, sizeof(fb_name), gAutoloadRspLog ? "fb%04u.ppm" : "fb.ppm", gAutoloadVbls );	// rsplog runs keep every dump
@@ -483,7 +501,7 @@ static void AutoloadVblCallback(void *)
 	if( FILE * f = fopen( "autoload.log", "a" ) )
 	{
 		fprintf( f, "vi=%u heap_used=%uKB pc=%08x host_ms=%u vi_status=%08x origin=%08x width=%u flips=%u tasks=%u/%u/%u pi=%u/%u last=%08x->%08x video=%u/%u/%u\n", gAutoloadVbls, (u32)(mallinfo().uordblks / 1024), gCPUState.CurrentPC, (u32)((now - gAutoloadStartTick) / 1000), Memory_VI_GetRegister( VI_STATUS_REG ), Memory_VI_GetRegister( VI_ORIGIN_REG ), Memory_VI_GetRegister( VI_WIDTH_REG ), gAutoloadFlips, gAutoloadTasks[0], gAutoloadTasks[1], gAutoloadTasks[2], gAutoloadPI[0], gAutoloadPI[1], gAutoloadPI[2], gAutoloadPI[3], gAutoloadVideo[0], gAutoloadVideo[1], gAutoloadVideo[2] );
-		extern u32 gAutoloadAudioSig[3]; extern u32 gAutoloadAudioOps;
+		fprintf( f, "dynarec flushes=%u/%u/%u/%u fragments=%u\n", gBenchFlushReasons[0], gBenchFlushReasons[1], gBenchFlushReasons[2], gBenchFlushReasons[3], Dynamo_GetFragmentCount() );
 		fprintf( f, "audio sig=%08x/%08x/%08x ops=%08x\n", gAutoloadAudioSig[0], gAutoloadAudioSig[1], gAutoloadAudioSig[2], gAutoloadAudioOps );
 		// Graphics tasks stopped while VIs continue: dump the recent tasks and the CPU/interface state once.
 		static u32 last_gfx = 0; static bool stall_dumped = false;
@@ -506,6 +524,13 @@ static void AutoloadVblCallback(void *)
 			}
 		}
 		last_gfx = gAutoloadTasks[0];
+		extern u32 gAutoloadAIHash, gAutoloadAIBytes;
+		extern u32 gAutoloadAudioGaps[3];
+		fprintf( f, "ai hash=%08x bytes=%u gaps=%u silent=%u slept_ms=%u\n", gAutoloadAIHash, gAutoloadAIBytes, gAutoloadAudioGaps[0], gAutoloadAudioGaps[1], gAutoloadAudioGaps[2] );
+#ifdef DAEDALUS_PSP_USE_ME
+		extern u32 gAutoloadMETasks;
+		fprintf( f, "me state=%d %s tasks=%u\n", gMediaEngineState, gMediaEngineError, gAutoloadMETasks );
+#endif
 		fclose( f );
 	}
 }
@@ -516,6 +541,13 @@ int main(int argc, char* argv[])
 	SLOG("main: argc=%d", argc);
 	if( Initialize() )
 	{
+#ifdef DAEDALUS_AUTOTEST
+		if( AutoTest_Run() )
+		{
+			sceKernelExitGame();
+			return 0;
+		}
+#endif
 #ifdef DAEDALUS_BATCH_TEST_ENABLED
 		if( argc > 1 )
 		{
@@ -545,7 +577,7 @@ int main(int argc, char* argv[])
 			if( fgets( mode, sizeof(mode), af ) && strncmp( mode, "interp", 6 ) == 0 )
 				gAutoloadForceInterpreter = true;
 			if( fgets( mode, sizeof(mode), af ) && strncmp( mode, "audio", 5 ) == 0 )
-				gAutoloadAudioMode = 2;	// APM_ENABLED_SYNC
+				gAutoloadAudioMode = strncmp( mode, "audioasync", 10 ) == 0 ? 1 : 2;	// APM_ENABLED_ASYNC / _SYNC
 			if( fgets( mode, sizeof(mode), af ) && strncmp( mode, "rsplog", 6 ) == 0 )
 				gAutoloadRspLog = true;
 			if( fgets( mode, sizeof(mode), af ) && strncmp( mode, "ramdump", 7 ) == 0 )
@@ -571,10 +603,13 @@ int main(int argc, char* argv[])
 			SceUID wd = sceKernelCreateThread( "autoload_wd", AutoloadWatchdog, 0x10, 0x4000, PSP_THREAD_ATTR_USER, nullptr );
 			if( wd >= 0 ) sceKernelStartThread( wd, 0, nullptr );
 #else
-			System_Open( argv[1] );
+			bool opened = System_Open( argv[1] );
 #endif
-			CPU_Run();
-			System_Close();
+			if( opened )
+			{
+				CPU_Run();
+				System_Close();
+			}
 			System_Finalize();
 			return 0;
 		}

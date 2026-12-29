@@ -1,4 +1,7 @@
 
+#ifdef DAEDALUS_AUTOTEST
+#include "SysPSP/Utility/AutoTest.h"
+#endif
 #include "Base/Types.h"
 
 
@@ -399,7 +402,7 @@ void IInputManager::SwapJoyStick(OSContPad *pPad, SceCtrlData *pad)
 //*****************************************************************************
 //
 //*****************************************************************************
-#ifdef DAEDALUS_AUTOLOAD
+#if defined(DAEDALUS_AUTOLOAD) || defined(DAEDALUS_AUTOTEST)
 // Copyright (C) 2026 jorgechavezxyz (PSP64 regression capture diagnostics)
 // Testing aid: scripted controller input for PPSSPP runs. autoload_input.txt lines:
 //   <from_vi> <to_vi> [A] [B] [Z] [START] [UP] [DOWN] [LEFT] [RIGHT] [L] [R] [CU] [CD] [CL] [CR] [X=n] [Y=n] [SHOT]
@@ -416,11 +419,13 @@ namespace
 	struct SScriptLine { u32 from, to, buttons; s8 x, y; bool has_stick, shot, shot_done, dldump; bool has_rflags; u32 rflags; };
 	std::vector<SScriptLine> gInputScript;
 	bool gInputScriptLoaded = false;
+	char gInputScriptName[128] = "autoload_input.txt";
 
 	void LoadInputScript()
 	{
 		gInputScriptLoaded = true;
-		FILE * f = fopen( "autoload_input.txt", "r" );
+		gInputScript.clear();
+		FILE * f = fopen( gInputScriptName, "r" );
 		if( !f ) return;
 		char line[256];
 		while( fgets( line, sizeof(line), f ) )
@@ -453,6 +458,16 @@ namespace
 	}
 }
 
+#ifdef DAEDALUS_AUTOTEST
+u32 gInputScriptLines = 0;
+void InputScript_Open( const char * filename )
+{
+	snprintf( gInputScriptName, sizeof( gInputScriptName ), "%s", filename );
+	LoadInputScript();
+	gInputScriptLines = gInputScript.size();
+}
+#endif
+
 void AutoloadApplyInputScript( OSContPad & pad )
 {
 	if( !gInputScriptLoaded ) LoadInputScript();
@@ -464,16 +479,20 @@ void AutoloadApplyInputScript( OSContPad & pad )
 		{
 			gTakeScreenshot = true;
 			l.shot_done = true;
+#ifdef DAEDALUS_AUTOLOAD
 			if( FILE * f = fopen( "autoload.log", "a" ) )
 			{
 				fprintf( f, "shot requested_vi=%u triggered_vi=%u\n", l.from, vi );
 				fclose( f );
 			}
+#endif
 		}
 		if( vi < l.from || vi > l.to ) continue;
 		pad.button |= l.buttons;
 		if( l.has_stick ) { pad.stick_x = l.x; pad.stick_y = l.y; }
+#ifdef DAEDALUS_AUTOLOAD
 		if( l.has_rflags ) gAutoloadRenderFlags = l.rflags;
+#endif
 #ifdef DAEDALUS_DEBUG_DISPLAYLIST
 		extern bool gAutoloadDumpDisplayList;
 		if( l.dldump && !l.shot_done ) { gAutoloadDumpDisplayList = true; l.shot_done = true; }
@@ -523,6 +542,15 @@ void IInputManager::GetState( OSContPad pPad[4] )
 
 	pPad[0].button = mpControllerConfig->GetN64ButtonsState( pad.Buttons );
 
+#ifdef DAEDALUS_AUTOTEST
+	if( AutoTest_Active() )
+	{
+		// The script plays alone: a touched button must not change the run
+		pPad[0].button = 0;
+		pPad[0].stick_x = pPad[0].stick_y = 0;
+		AutoloadApplyInputScript( pPad[0] );
+	}
+#endif
 #ifdef DAEDALUS_AUTOLOAD
 	AutoloadApplyInputScript( pPad[0] );
 #endif
@@ -842,7 +870,7 @@ void IInputManager::LoadControllerConfigs(const std::filesystem::path& p_dir) {
     namespace fs = std::filesystem;
 
     for (const auto& entry : fs::directory_iterator(p_dir)) {
-        if (entry.is_regular_file() && entry.path().extension() == ".ini") {
+        if (entry.is_regular_file() && ( entry.path().extension() == ".ini" || entry.path().extension() == ".INI" )) {
             std::string full_path = entry.path().string();
             CControllerConfig* p_config = BuildControllerConfig(full_path.c_str());
 

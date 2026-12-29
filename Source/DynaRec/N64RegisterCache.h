@@ -48,6 +48,14 @@ public:
 				}
 			}
 
+			for (u32 i{}; i < NUM_N64_REGS; ++i)
+			{
+				mHiIsSign[i] = false;
+				mHiPending[i] = false;
+			}
+			SetMultState( false, false );
+			mDelaySet = false;
+
 			for (u32 i{}; i < NUM_N64_FP_REGS; ++i)
 			{
 				mFPRegisterCacheInfo[i].Valid = false;
@@ -149,6 +157,33 @@ public:
 			return mRegisterCacheInfo[ reg ][ lo_hi_idx ].KnownValue;
 		}
 
+		// The upper word is just the sign extension of the lower word
+		inline bool	IsHiSign( EN64Reg reg ) const				{ return mHiIsSign[ reg ]; }
+		// ...and it hasn't been written anywhere yet: neither its cached register nor gGPR hold it.
+		// Only used while the lower word is in a cached register (or known).
+		inline bool	IsHiPending( EN64Reg reg ) const			{ return mHiPending[ reg ]; }
+
+		inline void	SetHiState( EN64Reg reg, bool is_sign, bool pending )
+		{
+			mHiIsSign[ reg ] = is_sign;
+			mHiPending[ reg ] = pending;
+		}
+
+		// The native HI/LO registers hold the guest's HI/LO (as sign extended 32-bit values)...
+		inline bool	IsMultValid() const							{ return mMultValid; }
+		// ...and gCPUState.MultHi/MultLo haven't been written yet
+		inline bool	IsMultPending() const						{ return mMultPending; }
+
+		inline void	SetMultState( bool valid, bool pending )
+		{
+			mMultValid = valid;
+			mMultPending = pending;
+		}
+
+		// A branch left to the interpreter has set gCPUState.Delay, which has to be NO_DELAY between fragments
+		inline bool	IsDelaySet() const							{ return mDelaySet; }
+		inline void	SetDelaySet( bool set )						{ mDelaySet = set; }
+
 		inline bool	IsFPValid( EN64FloatReg reg ) const
 		{
 			return mFPRegisterCacheInfo[ reg ].Valid;
@@ -200,7 +235,6 @@ public:
 			bool			Valid;				// Is the contents of the register valid?
 			bool			Dirty;				// Is the contents of the register modified?
 			bool			Known;				// Is the contents of the known?
-			//bool			SignExtended;		// Is this (high) register just sign extension of low reg?
 		};
 
 		// PSP fp registers are stored in a 1:1 mapping with the n64 counterparts
@@ -213,6 +247,11 @@ public:
 
 		RegisterCacheInfoPSP	mRegisterCacheInfo[ NUM_N64_REGS ][ 2 ];
 		FPRegisterCacheInfoPSP	mFPRegisterCacheInfo[ NUM_N64_FP_REGS ];
+		bool					mHiIsSign[ NUM_N64_REGS ];
+		bool					mHiPending[ NUM_N64_REGS ];
+		bool					mMultValid;
+		bool					mMultPending;
+		bool					mDelaySet;
 };
 
 #endif // SYSPSP_DYNAREC_N64REGISTERCACHEPSP_H_

@@ -140,21 +140,25 @@ struct MicrocodeData
 
 static const std::unordered_map<u32, MicrocodeData> gMicrocodeDataMap = {
     std::make_pair(0x60256efc, MicrocodeData{GBI_CONKER, GBI_2, "RSP Gfx ucode F3DEXBG.NoN fifo 2.08 Yoshitaka Yasumoto 1999 Nintendo."}),
-    std::make_pair(0x6d8bec3e, MicrocodeData{GBI_LL, GBI_1, "RSP Gfx ucode: Unknown"}),
+    std::make_pair(0x08c8627f, MicrocodeData{GBI_ZSORTBOSS, GBI_0, "ZSortBOSS"}),
+    std::make_pair(0xfb605cf2, MicrocodeData{GBI_ZSORT, GBI_0, "ZSort"}),
+    std::make_pair(0x6d8bec3e, MicrocodeData{GBI_T3D, GBI_1, "Turbo3D"}),
     std::make_pair(0x0c10181a, MicrocodeData{GBI_DKR, GBI_0, "RSP Gfx ucode: Unknown"}),
     std::make_pair(0x713311dc, MicrocodeData{GBI_DKR, GBI_0, "RSP Gfx ucode: Unknown"}),
     std::make_pair(0x23f92542, MicrocodeData{GBI_GE, GBI_0, "RSP SW Version: 2.0G, 09-30-96"}),
     std::make_pair(0x169dcc9d, MicrocodeData{GBI_DKR, GBI_0, "RSP Gfx ucode: Unknown"}),
     std::make_pair(0x26da8a4c, MicrocodeData{GBI_LL, GBI_1, "RSP Gfx ucode: Unknown"}),
     std::make_pair(0xcac47dc4, MicrocodeData{GBI_PD, GBI_0, "RSP Gfx ucode: Unknown"}),
-    std::make_pair(0xc62a1631, MicrocodeData{GBI_RS, GBI_1, "RSP Gfx ucode: Unknown"}),
+    std::make_pair(0xc62a1631, MicrocodeData{GBI_RS, GBI_0, "Factor 5 ucode: Star Wars Rogue Squadron"}),
     std::make_pair(0x6cbb521d, MicrocodeData{GBI_BETA, GBI_0, "RSP SW Version: 2.0D, 04-01-96"}),
     std::make_pair(0xdd560323, MicrocodeData{GBI_LL, GBI_1, "RSP Gfx ucode: Unknown"}),
-    std::make_pair(0x64cc729d, MicrocodeData{GBI_BETA, GBI_0, "RSP SW Version: 2.0D, 04-01-96"})
+    std::make_pair(0x64cc729d, MicrocodeData{GBI_BETA, GBI_0, "RSP SW Version: 2.0D, 04-01-96"}),
+    std::make_pair(0xdd57a04e, MicrocodeData{GBI_F5INDI, GBI_0, "Factor 5 ucode: Indiana Jones and the Infernal Machine"}),
+    std::make_pair(0x1f59be1a, MicrocodeData{GBI_F5INDI, GBI_0, "Factor 5 ucode: Star Wars Episode I - Battle for Naboo"})
 };
 
 UcodeInfo GBIMicrocode_SetCache(u32 index, u32 code_base, u32 data_base, 
-	const MicroCodeInstruction * ucode_function, const char ** name )
+	const MicroCodeInstruction * ucode_function, const char ** name, u32 ucode_version )
 {
 		std::default_random_engine FastRand;
 	//
@@ -174,6 +178,7 @@ UcodeInfo GBIMicrocode_SetCache(u32 index, u32 code_base, u32 data_base,
 	
 	used.info.func = ucode_function;
 	used.info.name = name;
+	used.info.ucode_version = ucode_version;
 	return used.info;
 }
 
@@ -207,7 +212,7 @@ UcodeInfo GBIMicrocode_DetectVersion( u32 code_base, u32 code_size, u32 data_bas
         GBIMicrocode_SetCustomArray(ucode_version, ucode_offset);
         DBGConsole_Msg(0, "Detected Custom Ucode is: [M Ucode %d, 0x%08x, \"%s\", \"%s\"]",
                        ucode_version, code_hash, data.ucode_name, g_ROM.settings.GameName.c_str());
-        return GBIMicrocode_SetCache(index, code_base, data_base, gCustomInstruction, gCustomInstructionName);
+        return GBIMicrocode_SetCache(index, code_base, data_base, gCustomInstruction, gCustomInstructionName, ucode_version);
     }
 	
 	
@@ -252,7 +257,7 @@ UcodeInfo GBIMicrocode_DetectVersion( u32 code_base, u32 code_size, u32 data_bas
 	}
 	DBGConsole_Msg(0, "Detected Ucode is: [M Ucode %d, 0x%08x, \"%s\", \"%s\"]", ucode_version, code_hash, 
 		str, g_ROM.settings.GameName.c_str());
-	return GBIMicrocode_SetCache(index, code_base, data_base, gNormalInstruction[ ucode_version ], gNormalInstructionName[ ucode_version ]);
+	return GBIMicrocode_SetCache(index, code_base, data_base, gNormalInstruction[ ucode_version ], gNormalInstructionName[ ucode_version ], ucode_version);
 }
 
 //****************************************************'*********************************
@@ -290,6 +295,8 @@ static void GBIMicrocode_SetCustomArray( u32 ucode_version, u32 ucode_offset )
 			SetCommand( 0x00, DLParser_Last_Legion_0x00,				"G_Last_Legion_0x00" );
 			SetCommand( G_RDP_TEXRECT, DLParser_TexRect_Last_Legion,	"G_TexRect_Last_Legion" );
 			break;
+		case GBI_T3D:		// Only its RDP commands go through the table, see Ucode_T3D.h
+			break;
 		case GBI_PD:
 			SetCommand( G_GBI1_VTX, DLParser_Vtx_PD,					"G_Vtx_PD" );
 			SetCommand( G_PD_VTXBASE, DLParser_Set_Vtx_CI_PD,			"G_Set_Vtx_CI_PD" );
@@ -318,6 +325,117 @@ static void GBIMicrocode_SetCustomArray( u32 ucode_version, u32 ucode_offset )
 			break;
 		case GBI_ACCLAIM:
 			//SetCommand( G_GBI2_MOVEMEM, DLParser_MoveMem_Acclaim, "G_MoveMem_Acclaim" );
+			break;
+		case GBI_ZSORT:
+			SetCommand( 0xFF, DLParser_ZSort_SetCImg, "G_ZSort_SetCImg" );
+			SetCommand( 0x80, DLParser_ZSort_Obj, "G_ZSort_Obj" );
+			SetCommand( 0x81, DLParser_ZSort_RDPCmd, "G_ZSort_RDPCmd" );
+			SetCommand( 0xDC, DLParser_ZSort_MoveMem, "G_ZSort_MoveMem" );
+			SetCommand( 0xD6, DLParser_ZSort_MultMPMtx, "G_ZSort_MultMPMtx" );
+			SetCommand( 0xD5, DLParser_ZSort_MtxCat, "G_ZSort_MtxCat" );
+			SetCommand( 0xD2, DLParser_ZSort_Lighting, "G_ZSort_Lighting" );
+			SetCommand( 0xD1, DLParser_ZSort_XfmLight, "G_ZSort_XfmLight" );
+			SetCommand( 0xDA, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xD9, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xD8, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xD7, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xD4, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xD3, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xD0, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xE1, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xF1, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0xDE, DLParser_GBI1_DL, "G_ZSort_DL" );
+			SetCommand( 0xDF, DLParser_GBI1_EndDL, "G_ZSort_EndDL" );
+			SetCommand( 0xDB, DLParser_GBI1_MoveWord, "G_ZSort_MoveWord" );
+			SetCommand( 0xE2, DLParser_GBI1_SetOtherModeL, "G_ZSort_SetOtherModeL" );
+			SetCommand( 0xE3, DLParser_GBI1_SetOtherModeH, "G_ZSort_SetOtherModeH" );
+			break;
+		case GBI_ZSORTBOSS:
+			for( u32 i = 0; i < 0xE4; ++i )
+			{
+				SetCommand( i, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			}
+			SetCommand( 0xF1, DLParser_ZSort_Ignored, "G_ZSort_Ignored" );
+			SetCommand( 0x0E, DLParser_ZSort_RDPCmd, "G_ZSortBOSS_RDPCmd" );
+			SetCommand( 0x02, DLParser_ZSortBOSS_EndMainDL, "G_ZSortBOSS_EndMainDL" );
+			SetCommand( 0x04, DLParser_ZSortBOSS_MoveMem, "G_ZSortBOSS_MoveMem" );
+			SetCommand( 0x06, DLParser_ZSortBOSS_MoveWord, "G_ZSortBOSS_MoveWord" );
+			SetCommand( 0x08, DLParser_ZSortBOSS_TransposeMtx, "G_ZSortBOSS_TransposeMtx" );
+			SetCommand( 0x0A, DLParser_ZSortBOSS_MtxCat, "G_ZSortBOSS_MtxCat" );
+			SetCommand( 0x0C, DLParser_ZSortBOSS_MultMPMtx, "G_ZSortBOSS_MultMPMtx" );
+			SetCommand( 0x10, DLParser_ZSortBOSS_Obj, "G_ZSortBOSS_Obj" );
+			SetCommand( 0x12, DLParser_ZSortBOSS_WaitSignal, "G_ZSortBOSS_WaitSignal" );
+			SetCommand( 0x14, DLParser_ZSortBOSS_Lighting, "G_ZSortBOSS_Lighting" );
+			SetCommand( 0x18, DLParser_ZSortBOSS_TransformLights, "G_ZSortBOSS_TransformLights" );
+			SetCommand( 0x1A, DLParser_ZSortBOSS_EndSubDL, "G_ZSortBOSS_EndSubDL" );
+			SetCommand( 0x1C, DLParser_ZSortBOSS_Audio2, "G_ZSortBOSS_Audio2" );
+			SetCommand( 0x1E, DLParser_ZSortBOSS_ClearBuffer, "G_ZSortBOSS_ClearBuffer" );
+			SetCommand( 0x22, DLParser_ZSortBOSS_Audio3, "G_ZSortBOSS_Audio3" );
+			SetCommand( 0x24, DLParser_ZSortBOSS_Audio4, "G_ZSortBOSS_Audio4" );
+			SetCommand( 0x26, DLParser_ZSortBOSS_Audio1, "G_ZSortBOSS_Audio1" );
+			SetCommand( 0xDD, DLParser_ZSortBOSS_UpdateMask, "G_ZSortBOSS_UpdateMask" );
+			SetCommand( 0xDE, DLParser_ZSortBOSS_TriangleCommand, "G_ZSortBOSS_TriangleCommand" );
+			SetCommand( 0xE2, DLParser_ZSortBOSS_SetOtherModeL, "G_ZSortBOSS_SetOtherModeL" );
+			SetCommand( 0xE3, DLParser_ZSortBOSS_SetOtherModeH, "G_ZSortBOSS_SetOtherModeH" );
+			SetCommand( 0xEF, DLParser_ZSortBOSS_SetOtherMode, "G_ZSortBOSS_SetOtherMode" );
+			break;
+		case GBI_RS:
+			SetCommand( 0x00, DLParser_GBI1_SpNoop,						"G_SPNOOP" );
+			SetCommand( 0x01, DLParser_F5Rogue_Mtx, "G_F5Rogue_Mtx" );
+			SetCommand( 0x02, DLParser_F5Rogue_VertexColour, "G_F5Rogue_VertexColour" );
+			SetCommand( 0x03, DLParser_F5Rogue_MoveMem, "G_F5Rogue_MoveMem" );
+			SetCommand( 0x04, DLParser_F5Rogue_Vtx, "G_F5Rogue_Vtx" );
+			SetCommand( 0x05, DLParser_F5Rogue_TriGen, "G_F5Rogue_TriGen" );
+			SetCommand( 0x06, DLParser_F5Rogue_DL, "G_F5Rogue_DL" );
+			SetCommand( 0x07, DLParser_F5Rogue_BranchDL, "G_F5Rogue_BranchDL" );
+			SetCommand( 0xB3, DLParser_F5Rogue_SetOtherModeL, "G_F5Rogue_SetOtherModeL" );
+			SetCommand( 0xB4, DLParser_F5Rogue_Tri, "G_F5Rogue_Tri" );
+			SetCommand( 0xB6, DLParser_F5Rogue_ClearGeometryMode, "G_F5Rogue_ClearGeometryMode" );
+			SetCommand( 0xBB, DLParser_F5Rogue_Texture, "G_F5Rogue_Texture" );
+			SetCommand( 0xBC, DLParser_F5Rogue_MoveWord, "G_F5Rogue_MoveWord" );
+			SetCommand( 0xBD, DLParser_F5Rogue_TexRectGen, "G_F5Rogue_TexRectGen" );
+			SetCommand( 0xBE, DLParser_F5Rogue_SetOtherModeH, "G_F5Rogue_SetOtherModeH" );
+			SetCommand( 0xBF, DLParser_F5Rogue_Tri, "G_F5Rogue_Tri" );
+			SetCommand( 0xE4, DLParser_F5Rogue_TexRect, "G_F5Rogue_TexRect" );
+			SetCommand( 0xE5, DLParser_F5Rogue_TexRect, "G_F5Rogue_TexRect" );
+			SetCommand( 0xB5, DLParser_F5Indi_JumpDL, "G_F5Rogue_JumpDL" );
+			SetCommand( 0xB7, DLParser_F5Indi_SetGeometryMode, "G_F5Rogue_SetGeometryMode" );
+			SetCommand( 0xB8, DLParser_F5Indi_EndDL, "G_F5Rogue_EndDL" );
+			break;
+		case GBI_F5INDI:
+			// Based on F3D (GBI_0) RDP commands 0xC0-0xFF. The geometry command space 0x00-0xBF
+			// is entirely Factor 5's own: everything not listed here is a no-op (as in GLideN64).
+			for (u32 i = 0; i < 0xC0; i++)
+			{
+				SetCommand( i, DLParser_F5Indi_Unknown,				"G_F5Indi_Unknown" );
+			}
+			// Unknown RDP commands must not end the display list (DLParser_Nothing pops it)
+			for (u32 i = 0xC0; i < 0x100; i++)
+			{
+				if (gCustomInstruction[i] == DLParser_Nothing)
+				{
+					SetCommand( i, DLParser_F5Indi_Unknown,			"G_F5Indi_Unknown" );
+				}
+			}
+			SetCommand( 0x00, DLParser_GBI1_SpNoop,						"G_SPNOOP" );
+			SetCommand( 0x01, DLParser_F5Indi_MoveMem,					"G_F5Indi_MoveMem" );
+			SetCommand( 0x02, DLParser_F5Indi_SetDListAddr,				"G_F5Indi_SetDListAddr" );
+			SetCommand( 0x05, DLParser_F5Indi_GeometryGen,				"G_F5Indi_GeometryGen" );
+			SetCommand( 0x06, DLParser_F5Indi_DL,						"G_F5Indi_DL" );
+			SetCommand( 0x07, DLParser_F5Indi_BranchDL,					"G_F5Indi_BranchDL" );
+			SetCommand( 0xB4, DLParser_F5Indi_Tri,						"G_F5Indi_Tri2" );
+			SetCommand( 0xB5, DLParser_F5Indi_JumpDL,					"G_F5Indi_JumpDL" );
+			SetCommand( 0xB6, DLParser_F5Indi_ClearGeometryMode,		"G_F5Indi_ClearGeometryMode" );
+			SetCommand( 0xB7, DLParser_F5Indi_SetGeometryMode,			"G_F5Indi_SetGeometryMode" );
+			SetCommand( 0xB8, DLParser_F5Indi_EndDL,					"G_F5Indi_EndDL" );
+			SetCommand( 0xB9, DLParser_F5Indi_SetOtherMode_Cond,		"G_F5Indi_SetOtherMode_C" );
+			SetCommand( 0xBA, DLParser_F5Indi_SetOtherMode,				"G_F5Indi_SetOtherMode" );
+			SetCommand( 0xBB, DLParser_F5Indi_Texture,					"G_F5Indi_Texture" );
+			SetCommand( 0xBC, DLParser_F5Indi_MoveWord,					"G_F5Indi_MoveWord" );
+			SetCommand( 0xBE, DLParser_F5Naboo_BE,						"G_F5Naboo_TexturedPolygons" );
+			SetCommand( 0xBF, DLParser_F5Indi_Tri,						"G_F5Indi_Tri1" );
+			SetCommand( 0xE4, DLParser_F5Indi_TexRect,					"G_F5Indi_TexRect" );
+			SetCommand( 0xE5, DLParser_F5Indi_TexRectFlip,				"G_F5Indi_TexRectFlip" );
 			break;
 		default:
 			DAEDALUS_ERROR("Unknown custom ucode set:%d [Y Did you forget to define it?]");

@@ -30,6 +30,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "HLEGraphics/CachedTexture.h"
 #include "HLEGraphics/ConvertImage.h"
 #include "HLEGraphics/ConvertTile.h"
+#include "HLEGraphics/Microcode.h"
 #include "HLEGraphics/TextureInfo.h"
 #include "Graphics/ColourValue.h"
 #include "Graphics/NativePixelFormat.h"
@@ -42,6 +43,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 
 #include "Utility/Profiler.h"
+#include "Utility/GfxProfile.h"
 
 #include <array>
 
@@ -155,6 +157,8 @@ static bool GenerateTexels(void ** p_texels,
 
 static void UpdateTexture( const TextureInfo & ti, std::shared_ptr<CNativeTexture> texture )
 {
+	GFX_SCOPE( GFX_TEXCONVERT );
+	GFX_COUNT( GFXN_TEX_CONVERTS, 1 );
 	#ifdef DAEDALUS_PROFILE
 	DAEDALUS_PROFILE( "Texture Conversion" );
 	#endif
@@ -219,12 +223,17 @@ CachedTexture * CachedTexture::Create( const TextureInfo & ti )
 	return texture;
 }
 
+u32 gNumPresents = 0;
+
 CachedTexture::CachedTexture( const TextureInfo & ti )
 :	mTextureInfo( ti )
 ,	mpTexture(nullptr)
 ,	mTextureContentsHash( 0 )
 ,	mFrameLastUpToDate( gRDPFrame )
 ,	mFrameLastUsed( gRDPFrame )
+,	mPresentLastUsed( gNumPresents )
+,	mFrameLastRetry( gRDPFrame - 1 )
+,	mOutOfMemory( false )
 {
 }
 
@@ -256,12 +265,27 @@ bool CachedTexture::Initialise()
 			mFrameLastUpToDate = gRDPFrame + (FastRand() & (gCheckTextureHashFrequency - 1));
 		}
 		UpdateTextureHash();
-		if( IsZeldaTextTexture() )
+		if( IsRewrittenInPlace() )
 			mTextureContentsHash = mTextureInfo.GenerateHashValue( true );
+		mOutOfMemory = !mpTexture->HasData();
 		UpdateTexture( mTextureInfo, mpTexture );
 	}
 
 	return mpTexture != nullptr;
+}
+
+// Copyright (C) 2026 jorgechavezxyz (PSP64)
+// The PSP draws while the next picture is prepared: only textures that no list in progress uses can be freed.
+bool CachedTexture::CanBeEvicted() const
+{
+	return !mOutOfMemory && gNumPresents - mPresentLastUsed >= 2;
+}
+
+bool CachedTexture::RetryAllocation()
+{
+	mpTexture = nullptr;	// frees a half-allocated one first
+	Initialise();
+	return !mOutOfMemory;
 }
 
 // Update the hash of the texture. Returns true if the texture should be updated.
@@ -284,9 +308,10 @@ bool CachedTexture::UpdateTextureHash()
 // holds a different glyph from one message to the next. With texture checks disabled (the PSP
 // default) the old glyph was reused, scrambling dialogue text. These 4-bit textures are tiny,
 // so their contents are compared on every use.
-bool CachedTexture::IsZeldaTextTexture() const
+bool CachedTexture::IsRewrittenInPlace() const
 {
-	return g_ROM.ZELDA_HACK && mTextureInfo.GetSize() == G_IM_SIZ_4b;
+	// Zelda's text, and everything in World Driver Championship
+	return ( g_ROM.ZELDA_HACK && mTextureInfo.GetSize() == G_IM_SIZ_4b ) || gUcodeVersion == GBI_ZSORTBOSS;
 }
 
 // The contents are a framebuffer the game rewrites without changing address or size
@@ -302,8 +327,11 @@ void CachedTexture::Reload()
 
 void CachedTexture::UpdateIfNecessary()
 {
-	if( IsZeldaTextTexture() )
+	mPresentLastUsed = gNumPresents;
+
+	if( IsRewrittenInPlace() )
 	{
+		if( gUcodeVersion == GBI_ZSORTBOSS && gRDPFrame == mFrameLastUsed )	return;		// Once per frame
 		const u32 hash = mTextureInfo.GenerateHashValue( true );
 		if( hash != mTextureContentsHash )
 		{
@@ -361,7 +389,7 @@ bool CachedTexture::HasExpired() const
 			if( (g_ROM.GameHacks == WORMS_ARMAGEDDON) && (mTextureInfo.GetSize() == G_IM_SIZ_8b) && (mTextureContentsHash != mTextureInfo.GenerateHashValue()) ) return true;
 
 			//Hack for Zelda OOT & MM text (only needed if there is not a general hash check) //Corn
-			if( IsZeldaTextTexture() && mTextureContentsHash != mTextureInfo.GenerateHashValue( true ) ) return true;
+			if( IsRewrittenInPlace() && mTextureContentsHash != mTextureInfo.GenerateHashValue( true ) ) return true;
 
 			//Check if texture has changed
 			//if( mTextureContentsHash != mTextureInfo.GenerateHashValue() ) return true;

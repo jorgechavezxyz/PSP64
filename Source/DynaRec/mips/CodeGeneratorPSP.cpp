@@ -25,6 +25,8 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 #include "Interface/ConfigOptions.h"
 #include "Core/CPU.h"
+#include "Core/Interrupt.h"
+#include "Core/Dynamo.h"
 #include "Core/Memory.h"
 #include "Core/R4300.h"
 #include "Debug/Registers.h"
@@ -48,7 +50,7 @@ using namespace AssemblyUtils;
 //Enable to load/store floats directly to/from FPU //Corn
 #define ENABLE_LWC1
 #define ENABLE_SWC1
-//#define ENABLE_LDC1
+//#define ENABLE_LDC1	// GenerateLDC1 and GenerateSDC1 have no address check, and SDC1 stores the wrong upper register
 //#define ENABLE_SDC1
 
 //Define to handle full 64bit checks for SLT,SLTU,SLTI & SLTIU //Corn
@@ -77,6 +79,9 @@ extern "C" { u64 _FloatToDouble( u32 _float); }	//Uses CPU to pass f64/32 thats 
 extern "C" { u32 _DoubleToFloat( u64 _double); }	//Uses CPU to pass f64/32 thats why its maskerading as u64/32 //Corn
 
 extern "C" { void _ReturnFromDynaRec(); }
+extern "C" { void _DirectExitEvent(); }
+extern "C" { void _DirectExitUnlinked(); }
+extern "C" { void _IndirectExitJump( u32 instructions_executed, CIndirectExitMap * p_map, u32 target_pc ); }
 extern "C" { void _DirectExitCheckNoDelay( u32 instructions_executed, u32 exit_pc ); }
 extern "C" { void _DirectExitCheckDelay( u32 instructions_executed, u32 exit_pc, u32 target_pc ); }
 extern "C" { void _IndirectExitCheck( u32 instructions_executed, CIndirectExitMap * p_map, u32 target_pc ); }
@@ -241,6 +246,7 @@ CCodeGeneratorPSP::CCodeGeneratorPSP( CAssemblyBuffer * p_buffer_a, CAssemblyBuf
 ,	mEntryAddress( 0 )
 ,	mLoopTop( nullptr )
 ,	mUseFixedRegisterAllocation( false )
+,	mHandlerStart( nullptr )
 {
 }
 
@@ -250,14 +256,17 @@ CCodeGeneratorPSP::CCodeGeneratorPSP( CAssemblyBuffer * p_buffer_a, CAssemblyBuf
 void	CCodeGeneratorPSP::Initialise( u32 entry_address, u32 exit_address, u32 * hit_counter, const void * p_base, const SRegisterUsageInfo & register_usage )
 {
 	mEntryAddress = entry_address;
+	mNativeFunction = false;
 
 	mpBasePointer = reinterpret_cast< const u8 * >( p_base );
+	// SP-relative accesses skip the address check, which is only safe while the stack is in KSEG0.
+	// Gauntlet Legends keeps its stacks in TLB-mapped memory (0xE00xxxxx).
+	mStackInRam = (gGPR[REG_sp]._u32_0 >> 23) == 0x100;
 	SetRegisterSpanList( register_usage, entry_address == exit_address );
 
-	mPreviousLoadBase = N64Reg_R0;	//Invalidate
-	mPreviousStoreBase = N64Reg_R0;	//Invalidate
+	ForgetBasePointers();
 	mFloatCMPIsValid = false;
-	mMultIsValid = false;
+	mRegisterCache.SetMultState( false, false );
 
 	if( hit_counter != nullptr )
 	{
@@ -272,6 +281,15 @@ void	CCodeGeneratorPSP::Initialise( u32 entry_address, u32 exit_address, u32 * h
 
 void	CCodeGeneratorPSP::Finalise( ExceptionHandlerFn p_exception_handler_fn, const std::vector< CJumpLocation > & exception_handler_jumps, const std::vector< RegisterSnapshotHandle>& exception_handler_snapshots )
 {
+	for( const SCop1Check & check : mCop1Checks )
+	{
+		GenerateBranchHandler( check.Jump, check.Snapshot );
+		SetDelaySlotResumeAddress( check.ResumeAddress );
+		GenerateCop1Unusable( check.Address, check.BranchDelaySlot );
+	}
+	mCop1Checks.clear();
+	FinishBranchHandler();
+
 	// We handle exceptions directly with _ReturnFromDynaRecIfStuffToDo - we should never get here on the psp
 	#ifdef DAEDALUS_ENABLE_ASSERTS
 	DAEDALUS_ASSERT( exception_handler_jumps.empty(), "Not expecting to have any exception handler jumps to process" );
@@ -363,7 +381,7 @@ void	CCodeGeneratorPSP::SetRegisterSpanList( const SRegisterUsageInfo & register
 void	CCodeGeneratorPSP::ExpireOldIntervals( u32 instruction_idx )
 {
 	// mActiveIntervals is held in order of increasing end point
-	for(RegisterSpanList::iterator span_it = mActiveIntervals.begin(); span_it < mActiveIntervals.end(); ++span_it )
+	for(RegisterSpanList::iterator span_it = mActiveIntervals.begin(); span_it < mActiveIntervals.end(); )
 	{
 		const SRegisterSpan &	span( *span_it );
 
@@ -375,6 +393,7 @@ void	CCodeGeneratorPSP::ExpireOldIntervals( u32 instruction_idx )
 		// This interval is no longer active - flush the register and return it to the list of available regs
 		EPspReg		psp_reg( mRegisterCache.GetCachedReg( span.Register, 0 ) );
 
+		StorePendingHi( mRegisterCache, span.Register );
 		FlushRegister( mRegisterCache, span.Register, 0, true );
 
 		mRegisterCache.ClearCachedReg( span.Register, 0 );
@@ -399,6 +418,7 @@ void	CCodeGeneratorPSP::SpillAtInterval( const SRegisterSpan & live_span )
 	{
 		// Uncache the old span
 		EPspReg		psp_reg( mRegisterCache.GetCachedReg( last_span.Register, 0 ) );
+		StorePendingHi( mRegisterCache, last_span.Register );
 		FlushRegister( mRegisterCache, last_span.Register, 0, true );
 		mRegisterCache.ClearCachedReg( last_span.Register, 0 );
 
@@ -517,6 +537,18 @@ EPspReg	CCodeGeneratorPSP::GetRegisterNoLoad( EN64Reg n64_reg, u32 lo_hi_idx, EP
 
 void	CCodeGeneratorPSP::GetRegisterValue( EPspReg psp_reg, EN64Reg n64_reg, u32 lo_hi_idx )
 {
+	if( lo_hi_idx == 1 && mRegisterCache.IsHiPending( n64_reg ) )
+	{
+		GetPendingHi( mRegisterCache, psp_reg, n64_reg );
+		if( mRegisterCache.IsCached( n64_reg, 1 ) )
+		{
+			mRegisterCache.MarkAsValid( n64_reg, 1, true );
+			mRegisterCache.MarkAsDirty( n64_reg, 1, true );
+			mRegisterCache.SetHiState( n64_reg, true, false );
+		}
+		return;
+	}
+
 	if( mRegisterCache.IsKnownValue( n64_reg, lo_hi_idx ) )
 	{
 		//printf( "Loading %s[%d] <- %08x\n", RegNames[ n64_reg ], lo_hi_idx, mRegisterCache.GetKnownValue( n64_reg, lo_hi_idx ) );
@@ -634,6 +666,8 @@ void	CCodeGeneratorPSP::PrepareCachedRegister( EN64Reg n64_reg, u32 lo_hi_idx )
 
 void CCodeGeneratorPSP::StoreRegister( EN64Reg n64_reg, u32 lo_hi_idx, EPspReg psp_reg )
 {
+	if( lo_hi_idx == 1 )	mRegisterCache.SetHiState( n64_reg, false, false );
+	else					ForgetBasePointer( n64_reg );
 	mRegisterCache.ClearKnownValue( n64_reg, lo_hi_idx );
 
 	if( mRegisterCache.IsCached( n64_reg, lo_hi_idx ) )
@@ -684,6 +718,8 @@ inline void CCodeGeneratorPSP::SetRegister32s( EN64Reg n64_reg, s32 value )
 
 inline void CCodeGeneratorPSP::SetRegister( EN64Reg n64_reg, u32 lo_hi_idx, u32 value )
 {
+	if( lo_hi_idx == 0 )	ForgetBasePointer( n64_reg );
+	if( lo_hi_idx == 1 )	mRegisterCache.SetHiState( n64_reg, false, false );
 	mRegisterCache.SetKnownValue( n64_reg, lo_hi_idx, value );
 	mRegisterCache.MarkAsDirty( n64_reg, lo_hi_idx, true );
 	if( mRegisterCache.IsCached( n64_reg, lo_hi_idx ) )
@@ -704,7 +740,19 @@ void CCodeGeneratorPSP::UpdateRegister( EN64Reg n64_reg, EPspReg psp_reg, bool o
 	//Skip storing sign extension on some regs //Corn
 	if( N64Reg_DontNeedSign( n64_reg ) ) return;
 
-	if( options == URO_HI_SIGN_EXTEND )
+	if( options == URO_HI_SIGN_EXTEND && mRegisterCache.IsCached( n64_reg, 0 ) )
+	{
+		// Few instructions ever look at the upper word, and most registers are written again
+		// before the fragment ends: only note what it is, StorePendingHi writes it if needed.
+		mRegisterCache.ClearKnownValue( n64_reg, 1 );
+		mRegisterCache.MarkAsDirty( n64_reg, 1, false );
+		if( mRegisterCache.IsCached( n64_reg, 1 ) )
+		{
+			mRegisterCache.MarkAsValid( n64_reg, 1, false );
+		}
+		mRegisterCache.SetHiState( n64_reg, true, true );
+	}
+	else if( options == URO_HI_SIGN_EXTEND )
 	{
 		EPspReg scratch_reg = PspReg_V0;
 		if( mRegisterCache.IsCached( n64_reg, 1 ) )
@@ -713,10 +761,126 @@ void CCodeGeneratorPSP::UpdateRegister( EN64Reg n64_reg, EPspReg psp_reg, bool o
 		}
 		SRA( scratch_reg, psp_reg, 0x1f );		// Sign extend
 		StoreRegisterHi( n64_reg, scratch_reg );
+		mRegisterCache.SetHiState( n64_reg, true, false );
 	}
 	else	// == URO_HI_CLEAR
 	{
 		SetRegister( n64_reg, 1, 0 );
+		mRegisterCache.SetHiState( n64_reg, true, false );		// Only used for values that aren't negative
+	}
+}
+
+
+//	Is the upper word of this register the sign extension of the lower word?
+//	Not known for sp and gp: 32-bit instructions leave their upper word alone (N64Reg_DontNeedSign),
+//	but Killer Instinct Gold keeps 64-bit values in them, which moves and logic have to carry over.
+
+bool CCodeGeneratorPSP::IsHiSignExtended( EN64Reg n64_reg ) const
+{
+	if( n64_reg == N64Reg_R0 || mRegisterCache.IsHiSign( n64_reg ) )	return true;
+
+	return mRegisterCache.IsKnownValue( n64_reg, 0 ) && mRegisterCache.IsKnownValue( n64_reg, 1 ) &&
+		   mRegisterCache.GetKnownValue( n64_reg, 1 )._s32 == ( mRegisterCache.GetKnownValue( n64_reg, 0 )._s32 >> 31 );
+}
+
+
+//	Work out an upper word that was left pending
+
+void CCodeGeneratorPSP::GetPendingHi( const CN64RegisterCachePSP & cache, EPspReg psp_reg, EN64Reg n64_reg )
+{
+	if( cache.IsKnownValue( n64_reg, 0 ) )
+	{
+		LoadConstant( psp_reg, cache.GetKnownValue( n64_reg, 0 )._s32 >> 31 );
+	}
+	else if( cache.IsCached( n64_reg, 0 ) && cache.IsValid( n64_reg, 0 ) )
+	{
+		SRA( psp_reg, cache.GetCachedReg( n64_reg, 0 ), 0x1f );
+	}
+	else
+	{
+		GetVar( psp_reg, &gGPR[ n64_reg ]._u32_0 );
+		SRA( psp_reg, psp_reg, 0x1f );
+	}
+}
+
+
+//	Write a pending upper word back to memory. May use V0.
+
+void CCodeGeneratorPSP::StorePendingHi( CN64RegisterCachePSP & cache, EN64Reg n64_reg )
+{
+	if( !cache.IsHiPending( n64_reg ) )	return;
+
+	const bool	cached( cache.IsCached( n64_reg, 1 ) );
+	EPspReg		reg_hi( cached ? cache.GetCachedReg( n64_reg, 1 ) : PspReg_V0 );
+
+	GetPendingHi( cache, reg_hi, n64_reg );
+	SetVar( &gGPR[ n64_reg ]._u32_1, reg_hi );
+	if( cached )
+	{
+		cache.MarkAsValid( n64_reg, 1, true );
+	}
+	cache.SetHiState( n64_reg, true, false );
+}
+
+
+//	MULT and DIV leave their results in the native HI/LO registers, where MFHI/MFLO pick them up. They are only
+//	written to memory here, when the code is left or something else needs HI/LO. Uses V0.
+
+void CCodeGeneratorPSP::StorePendingMult( CN64RegisterCachePSP & cache )
+{
+	if( !cache.IsMultPending() )	return;
+
+	// The upper words are the sign extension: Yoshi and DOOM64 depend on it
+	MFLO( PspReg_V0 );
+	SetVar( &gCPUState.MultLo._u32_0, PspReg_V0 );
+	SRA( PspReg_V0, PspReg_V0, 0x1f );
+	SetVar( &gCPUState.MultLo._u32_1, PspReg_V0 );
+
+	MFHI( PspReg_V0 );
+	SetVar( &gCPUState.MultHi._u32_0, PspReg_V0 );
+	SRA( PspReg_V0, PspReg_V0, 0x1f );
+	SetVar( &gCPUState.MultHi._u32_1, PspReg_V0 );
+
+	cache.SetMultState( true, false );
+}
+
+
+//	Fragments are entered and left with Delay = NO_DELAY
+
+void CCodeGeneratorPSP::ClearDelay()
+{
+	if( mRegisterCache.IsDelaySet() )
+	{
+		SetVar( &gCPUState.Delay, NO_DELAY );
+		mRegisterCache.SetDelaySet( false );
+	}
+}
+
+
+//	Load HI/LO again after a slow memory access, which called C code. V0 holds its result, so use A1.
+
+void CCodeGeneratorPSP::ReloadMult()
+{
+	GetVar( PspReg_A1, &gCPUState.MultLo._u32_0 );
+	MTLO( PspReg_A1 );
+	GetVar( PspReg_A1, &gCPUState.MultHi._u32_0 );
+	MTHI( PspReg_A1 );
+}
+
+
+//	For instructions that replace the lower word before they are done with the upper one. May use V0.
+
+void CCodeGeneratorPSP::ResolvePendingHi( EN64Reg n64_reg )
+{
+	if( !mRegisterCache.IsHiPending( n64_reg ) )	return;
+
+	if( mRegisterCache.IsCached( n64_reg, 1 ) )
+	{
+		PrepareCachedRegister( n64_reg, 1 );
+	}
+	else
+	{
+		StorePendingHi( mRegisterCache, n64_reg );
 	}
 }
 
@@ -821,6 +985,10 @@ const CN64RegisterCachePSP & CCodeGeneratorPSP::GetRegisterCacheFromHandle( Regi
 
 void CCodeGeneratorPSP::FlushRegister( CN64RegisterCachePSP & cache, EN64Reg n64_reg, u32 lo_hi_idx, bool invalidate )
 {
+	// Also when only the lower word goes: a pending upper word is worked out from it
+	StorePendingHi( cache, n64_reg );
+	if( invalidate )	cache.SetHiState( n64_reg, false, false );
+
 	if( cache.IsDirty( n64_reg, lo_hi_idx ) )
 	{
 		if( cache.IsKnownValue( n64_reg, lo_hi_idx ) )
@@ -869,7 +1037,8 @@ void CCodeGeneratorPSP::FlushRegister( CN64RegisterCachePSP & cache, EN64Reg n64
 void	CCodeGeneratorPSP::FlushAllRegisters( CN64RegisterCachePSP & cache, bool invalidate )
 {
 	mFloatCMPIsValid = false;	//invalidate float compare register
-	mMultIsValid = false;	//Mult hi/lo are invalid
+	StorePendingMult( cache );
+	cache.SetMultState( false, false );		// What follows may use HI/LO itself
 
 	// Skip r0
 	for( u32 i = 1; i < NUM_N64_REGS; i++ )
@@ -980,7 +1149,7 @@ void	CCodeGeneratorPSP::RestoreAllRegisters( CN64RegisterCachePSP & current_cach
 CJumpLocation CCodeGeneratorPSP::GenerateExitCode( u32 exit_address, u32 jump_address, u32 num_instructions, CCodeLabel next_fragment )
 {
 	// The direct exit paths add this constant straight to Count and the event counter, so
-	// scale it by the per-ROM CountPerOp here (indirect exits go through CPU_UpdateCounter).
+	// scale it by the per-ROM CountPerOp here (as the indirect exits do).
 	num_instructions *= gCountPerOp;
 
 	#ifdef DAEDALUS_ENABLE_ASSERTS
@@ -992,7 +1161,18 @@ CJumpLocation CCodeGeneratorPSP::GenerateExitCode( u32 exit_address, u32 jump_ad
 		#ifdef DAEDALUS_ENABLE_ASSERTS
 		DAEDALUS_ASSERT( mUseFixedRegisterAllocation, "Have mLoopTop but unfixed register allocation?" );
 		#endif
+		ClearDelay();
 		FlushAllFloatingPointRegisters( mRegisterCache, false );
+		StorePendingMult( mRegisterCache );
+
+		// Registers there was no room for are read from memory at the top of the loop
+		for( u32 i {1}; i < NUM_N64_REGS; i++ )
+		{
+			EN64Reg	n64_reg = EN64Reg( i );
+
+			if( !mRegisterCache.IsCached( n64_reg, 1 ) )	FlushRegister( mRegisterCache, n64_reg, 1, false );
+			if( !mRegisterCache.IsCached( n64_reg, 0 ) )	FlushRegister( mRegisterCache, n64_reg, 0, false );
+		}
 
 		// Check if we're ok to continue, without flushing any registers
 		GetVar( PspReg_V0, &gCPUState.CPUControl[C0_COUNT]._u32 );
@@ -1021,6 +1201,7 @@ CJumpLocation CCodeGeneratorPSP::GenerateExitCode( u32 exit_address, u32 jump_ad
 
 		// Assuming we don't need to set CurrentPC/Delay flags before we branch to the top..
 		//
+		ClearDelay();
 		ADDIU( PspReg_V0, PspReg_V0, num_instructions );
 		SetVar( &gCPUState.CPUControl[C0_COUNT]._u32, PspReg_V0 );
 
@@ -1061,6 +1242,39 @@ CJumpLocation CCodeGeneratorPSP::GenerateExitCode( u32 exit_address, u32 jump_ad
 	}
 
 	FlushAllRegisters( mRegisterCache, true );
+
+	if( jump_address == 0 && num_instructions <= 0x7fff )
+	{
+		// This runs every time one fragment leads to the next. CurrentPC is only needed when that isn't possible,
+		// so the two routines behind the jump store it. They find it in the word at the end, by return address.
+		ClearDelay();
+		GetVar( PspReg_V0, &gCPUState.CPUControl[C0_COUNT]._u32 );
+		GetVar( PspReg_V1, (const u32*)&gCPUState.Events[0].mCount );
+		ADDIU( PspReg_V0, PspReg_V0, num_instructions );
+		ADDIU( PspReg_V1, PspReg_V1, -s16(num_instructions) );
+		CJumpLocation	event( BLEZ( PspReg_V1, CCodeLabel( nullptr ), false ) );
+		SetVar( (u32*)&gCPUState.Events[0].mCount, PspReg_V1 );	// ASSUMES store is done in just a single op.
+
+		// Patched with a jump to the next fragment when that is compiled. The delay slot stays.
+		CJumpLocation	jump_to_next_fragment( J( next_fragment, false ) );
+		SetVar( &gCPUState.CPUControl[C0_COUNT]._u32, PspReg_V0 );
+
+		// An event is due. Goes back to the jump above, 16 bytes before the return address, or leaves.
+		PatchJumpLong( event, GetAssemblyBuffer()->GetLabel() );
+		JAL( CCodeLabel( reinterpret_cast< const void * >( _DirectExitEvent ) ), false );
+		SetVar( &gCPUState.CPUControl[C0_COUNT]._u32, PspReg_V0 );
+
+		// No fragment there (yet)
+		if( !next_fragment.IsSet() )
+		{
+			PatchJumpLong( jump_to_next_fragment, GetAssemblyBuffer()->GetLabel() );
+		}
+		JAL( CCodeLabel( reinterpret_cast< const void * >( _DirectExitUnlinked ) ), true );
+		PspOpCode	pc_word;
+		pc_word._u32 = exit_address;
+		AppendOp( pc_word );
+		return jump_to_next_fragment;
+	}
 
 	CCodeLabel	exit_routine;
 
@@ -1117,7 +1331,7 @@ void CCodeGeneratorPSP::GenerateEretExitCode( u32 num_instructions, CIndirectExi
 	FlushAllRegisters( mRegisterCache, false );
 
 	// Eret is a bit bodged so we exit at PC + 4
-	LoadConstant( PspReg_A0, num_instructions );
+	LoadConstant( PspReg_A0, num_instructions * gCountPerOp );
 	LoadConstant( PspReg_A1, reinterpret_cast< s32 >( p_map ) );
 	GetVar( PspReg_A2, &gCPUState.CurrentPC );
 
@@ -1131,24 +1345,48 @@ void CCodeGeneratorPSP::GenerateEretExitCode( u32 num_instructions, CIndirectExi
 void CCodeGeneratorPSP::GenerateIndirectExitCode( u32 num_instructions, CIndirectExitMap * p_map )
 {
 	FlushAllRegisters( mRegisterCache, false );
+	ClearDelay();
+
+	// The C code of a patched OS function may have changed Delay
+	const CCodeLabel	exit_routine( mNativeFunction ? reinterpret_cast< const void * >( _IndirectExitCheck )
+												  : reinterpret_cast< const void * >( _IndirectExitJump ) );
 
 	// New return address is in gCPUState.TargetPC
 	PspOpCode op1, op2;
-	GetLoadConstantOps(PspReg_A0, num_instructions, &op1, &op2);
+	GetLoadConstantOps(PspReg_A0, num_instructions * gCountPerOp, &op1, &op2);
 	LoadConstant( PspReg_A1, reinterpret_cast< s32 >( p_map ) );
 	GetVar( PspReg_A2, &gCPUState.TargetPC );
 
 	if (op2._u32 == 0)
 	{
-		J( CCodeLabel( reinterpret_cast< const void * >( _IndirectExitCheck ) ), false );
+		J( exit_routine, false );
 		AppendOp(op1);
 	}
 	else
 	{
 		AppendOp(op1);
-		J( CCodeLabel( reinterpret_cast< const void * >( _IndirectExitCheck ) ), false );
+		J( exit_routine, false );
 		AppendOp(op2);
 	}
+}
+
+
+//
+
+//	The jump to a branch handler has an empty delay slot: once the handler is complete,
+//	put its first instruction there and jump to the second.
+
+void	CCodeGeneratorPSP::FinishBranchHandler()
+{
+	if( !mHandlerJump.IsSet() )	return;
+
+	const u32	first_op( *reinterpret_cast< const u32 * >( CJumpLocation( const_cast< u8 * >( mHandlerStart.GetTargetU8P() ) ).GetWritableU8P() ) );
+	if( !HasDelaySlot( first_op ) )
+	{
+		*reinterpret_cast< u32 * >( mHandlerJump.GetWritableU8P() + 4 ) = first_op;
+		PatchJumpLong( mHandlerJump, CCodeLabel( mHandlerStart.GetTargetU8P() + 4 ) );
+	}
+	mHandlerJump = CJumpLocation();
 }
 
 
@@ -1159,17 +1397,22 @@ void	CCodeGeneratorPSP::GenerateBranchHandler( CJumpLocation branch_handler_jump
 	#ifdef DAEDALUS_ENABLE_ASSERTS
 	DAEDALUS_ASSERT( branch_handler_jump.IsSet(), "Why is the branch handler jump not set?" );
 	#endif
+	FinishBranchHandler();
+
 	CCodeGeneratorPSP::SetBufferA();
 	CCodeLabel	current_label( GetAssemblyBuffer()->GetLabel() );
 
 	PatchJumpLong( branch_handler_jump, current_label );
 
 	mRegisterCache = GetRegisterCacheFromHandle( snapshot );
+	ForgetBasePointers();		// Not part of the snapshot
 
 	CJumpLocation	jump_to_b( J( CCodeLabel( nullptr ), true ) );
 	CCodeGeneratorPSP::SetBufferB();
 	current_label = GetAssemblyBuffer()->GetLabel();
 	PatchJumpLong( jump_to_b, current_label );
+	mHandlerJump = jump_to_b;
+	mHandlerStart = current_label;
 
 }
 
@@ -1446,6 +1689,55 @@ static u32	DynarecGenericMask()
 }
 #endif
 
+//	r0 is always 0, but gGPR[ 0 ] is an ordinary variable: the interpreter clears it after every instruction, and
+//	the interpreter's handlers and the OS function replacements read it. So compiled code must not write to it.
+//	Real code does: a multiplication routine used by many games has "mflo zero" (FIFA 99, NBA Live 99, NHL 99).
+
+static bool	IsLoad( OpCode op_code )
+{
+	switch( op_code.op )
+	{
+	case OP_LB: case OP_LBU: case OP_LH: case OP_LHU: case OP_LW: case OP_LWU: case OP_LD:
+	case OP_LWL: case OP_LWR: case OP_LDL: case OP_LDR: case OP_LL: case OP_LLD:
+		return true;
+	default:
+		return false;
+	}
+}
+
+//	True if r0 is all that the instruction changes. nop is one of these.
+static bool	WritesR0( OpCode op_code )
+{
+	switch( op_code.op )
+	{
+	case OP_SPECOP:
+		if( op_code.rd != 0 )	return false;
+		switch( op_code.spec_op )
+		{
+		case SpecOp_SLL: case SpecOp_SRL: case SpecOp_SRA: case SpecOp_SLLV: case SpecOp_SRLV: case SpecOp_SRAV:
+		case SpecOp_MFHI: case SpecOp_MFLO:
+		case SpecOp_DSLLV: case SpecOp_DSRLV: case SpecOp_DSRAV:
+		case SpecOp_ADD: case SpecOp_ADDU: case SpecOp_SUB: case SpecOp_SUBU:
+		case SpecOp_AND: case SpecOp_OR: case SpecOp_XOR: case SpecOp_NOR: case SpecOp_SLT: case SpecOp_SLTU:
+		case SpecOp_DADD: case SpecOp_DADDU: case SpecOp_DSUB: case SpecOp_DSUBU:
+		case SpecOp_DSLL: case SpecOp_DSRL: case SpecOp_DSRA: case SpecOp_DSLL32: case SpecOp_DSRL32: case SpecOp_DSRA32:
+			return true;
+		default:
+			return false;
+		}
+	case OP_ADDI: case OP_ADDIU: case OP_SLTI: case OP_SLTIU: case OP_ANDI: case OP_ORI: case OP_XORI: case OP_LUI:
+	case OP_DADDI: case OP_DADDIU:
+		return op_code.rt == 0;
+	case OP_COPRO0:
+		return op_code.rt == 0 && op_code.cop0_op == Cop0Op_MFC0;
+	case OP_COPRO1:
+		return op_code.rt == 0 && ( op_code.cop1_op == Cop1Op_MFC1 || op_code.cop1_op == Cop1Op_DMFC1 || op_code.cop1_op == Cop1Op_CFC1 );
+	default:
+		return IsLoad( op_code ) && op_code.rt == 0;
+	}
+}
+
+
 CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool branch_delay_slot, const SBranchDetails * p_branch, CJumpLocation * p_branch_jump )
 {
 	#ifdef DAEDALUS_PROFILE
@@ -1454,20 +1746,17 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	u32 address = ti.Address;
 	OpCode op_code = ti.OpCode;
 	bool	handled( false );
-	bool	is_nop( op_code._u32 == 0 );
+	const bool	writes_r0( WritesR0( op_code ) );
+	const bool	is_nop( writes_r0 && !IsLoad( op_code ) );
 
 	if( is_nop )
 	{
 		if( branch_delay_slot )
 		{
-			SetVar( &gCPUState.Delay, NO_DELAY );
+			ClearDelay();
 		}
 		return CJumpLocation();
 	}
-
-	if( branch_delay_slot ) mPreviousStoreBase = mPreviousLoadBase = N64Reg_R0;	//Invalidate
-
-	mQuickLoad = ti.Usage.Access8000;
 
 	const EN64Reg	rs = EN64Reg( op_code.rs );
 	const EN64Reg	rt = EN64Reg( op_code.rt );
@@ -1478,12 +1767,12 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	//const u32		jump_target( (address&0xF0000000) | (op_code.target<<2) );
 	//const u32		branch_target( address + ( ((s32)(s16)op_code.immediate)<<2 ) + 4);
 
-	bool	force_generic( false );
+	bool	force_generic( writes_r0 );		// A load to r0 can still raise an exception
 #ifdef DAEDALUS_UI_SCRIPT
 	if( const u32 mask = DynarecGenericMask() )
 	{
 		const int group( DynarecOpGroup( op_code ) );
-		force_generic = group >= 0 && ( ( mask >> group ) & 1 ) != 0;
+		force_generic |= group >= 0 && ( ( mask >> group ) & 1 ) != 0;
 	}
 #endif
 
@@ -1593,7 +1882,7 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	case OP_LD:			GenerateLD( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
 	case OP_LWC1:		GenerateLWC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; break;
 #ifdef ENABLE_LDC1
-	case OP_LDC1:		if( !branch_delay_slot & gMemoryAccessOptimisation & mQuickLoad && NativeFPRPairs() ) { GenerateLDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
+	case OP_LDC1:		if( !branch_delay_slot && NativeFPRPairs() ) { GenerateLDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
 #endif
 
 #ifdef ENABLE_LWR_LWL
@@ -1605,9 +1894,10 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	case OP_SH:			GenerateSH( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
 	case OP_SW:			GenerateSW( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
 	case OP_SD:			GenerateSD( address, branch_delay_slot, rt, base, s16( op_code.immediate ) );	handled = true; break;
-	case OP_SWC1:		GenerateSWC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; break;
+	case OP_SWC1:		if( R4300_ReadsBothHalves( address, op_code ) ) break;		// Of a double that may be a simulated one
+						GenerateSWC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; break;
 #ifdef ENABLE_SDC1
-	case OP_SDC1:		if( !branch_delay_slot & gMemoryAccessOptimisation & mQuickLoad && NativeFPRPairs() ) { GenerateSDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
+	case OP_SDC1:		if( !branch_delay_slot && NativeFPRPairs() ) { GenerateSDC1( address, branch_delay_slot, ft, base, s16( op_code.immediate ) );	handled = true; } break;
 #endif
 
 #ifdef ENABLE_SWR_SWL
@@ -1631,7 +1921,8 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	case OP_COPRO1:
 		switch( op_code.cop1_op )
 		{
-		case Cop1Op_MFC1:	GenerateMFC1( rt, op_code.fs ); handled = true; break;
+		case Cop1Op_MFC1:	if( R4300_ReadsBothHalves( address, op_code ) ) { SetVar( &gCPUState.CurrentPC, address ); break; }	// As for SWC1
+							GenerateMFC1( rt, op_code.fs ); handled = true; break;
 		case Cop1Op_MTC1:	GenerateMTC1( op_code.fs, rt ); handled = true; break;
 
 		case Cop1Op_CFC1:	GenerateCFC1( rt, op_code.fs ); handled = true; break;
@@ -1755,8 +2046,15 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 	}
 
 	//Invalidate load/store base regs if they has been modified with current OPcode //Corn
-	if( (ti.Usage.RegWrites >> mPreviousLoadBase) & 1 ) mPreviousLoadBase = N64Reg_R0;	//Invalidate
-	if( (ti.Usage.RegWrites >> mPreviousStoreBase) & 1 ) mPreviousStoreBase = N64Reg_R0;	//Invalidate
+	for( const SBasePointer & pointer : mBasePointers )
+	{
+		if( (ti.Usage.RegWrites >> pointer.Base) & 1 ) ForgetBasePointer( pointer.Base );
+	}
+
+	if( handled && p_branch != nullptr && p_branch_jump->IsSet() )
+	{
+		*p_branch_jump = FillDelaySlot( *p_branch_jump );
+	}
 
 	//	Default handling - call interpreting function
 	//
@@ -1786,6 +2084,11 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 			}
 
 			GenerateGenericR4300( op_code, R4300_GetInstructionHandler( op_code ) );
+			if( writes_r0 )
+			{
+				SetVar( &gGPR[ N64Reg_R0 ]._u32_0, PspReg_R0 );
+				SetVar( &gGPR[ N64Reg_R0 ]._u32_1, PspReg_R0 );
+			}
 
 #ifdef ALLOW_INTERPRETER_EXCEPTIONS
 			// Make sure all dirty registers are flushed. NB - we don't invalidate them
@@ -1794,6 +2097,13 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 
 			JAL( CCodeLabel( reinterpret_cast< const void * >( _ReturnFromDynaRecIfStuffToDo ) ), false );
 			ORI( PspReg_A0, PspReg_R0, 0 );
+#else
+			// MTC0 to Status or Cause may have let a pending interrupt in: see R4300_InstructionHandlerNeedsPC
+			if( op_code.op == OP_COPRO0 && op_code.cop0_op == Cop0Op_MTC0 && ( !branch_delay_slot || mDelaySlotResumeAddress != 0 ) )
+			{
+				FlushAllRegisters( mRegisterCache, false );
+				JAL( CCodeLabel( reinterpret_cast< const void * >( _ReturnFromDynaRecIfStuffToDo ) ), true );
+			}
 #endif
 		}
 		else
@@ -1805,6 +2115,7 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 		if( p_branch != nullptr )
 		{
 			CCodeLabel		no_target( nullptr );
+			mRegisterCache.SetDelaySet( true );		// Also in the snapshot for the other way out
 			//
 			// Check if the branch has been taken
 			//
@@ -1836,6 +2147,7 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 		if( BranchDelaySet )
 		{
 			SetVar( &gCPUState.Delay, NO_DELAY );
+			mRegisterCache.SetDelaySet( false );
 		}
 	}
 
@@ -1850,8 +2162,7 @@ CJumpLocation	CCodeGeneratorPSP::GenerateOpCode( const STraceEntry& ti, bool bra
 
 void	CCodeGeneratorPSP::GenerateGenericR4300( OpCode op_code, CPU_Instruction p_instruction )
 {
-	mPreviousLoadBase = N64Reg_R0;	//Invalidate
-	mPreviousStoreBase = N64Reg_R0;	//Invalidate
+	ForgetBasePointers();
 
 	// Flush out the dirty registers, and mark them all as invalid
 	// Theoretically we could just flush the registers referenced in the call
@@ -1884,6 +2195,7 @@ void	CCodeGeneratorPSP::GenerateGenericR4300( OpCode op_code, CPU_Instruction p_
 // register is reloaded from gGPR afterwards (as for a generic op fallback).
 void CCodeGeneratorPSP::GenerateCountingIdleSkip( u32 delay_op )
 {
+	ForgetBasePointers();
 	FlushAllRegisters( mRegisterCache, true );
 
 	PspOpCode	op1;
@@ -1902,8 +2214,55 @@ void CCodeGeneratorPSP::GenerateCountingIdleSkip( u32 delay_op )
 	}
 }
 
+//	The system turns the FPU off at a thread switch and loads the thread's FPU registers when the first
+//	FPU instruction raises an exception. Our own code for these instructions doesn't look at Status.CU1:
+//	what it computed before a fallback op raised the exception was overwritten (Resident Evil 2 divided
+//	by an old value).
+void CCodeGeneratorPSP::GenerateCheckCop1Usable( u32 address, bool branch_delay_slot, bool in_handler )
+{
+	GetVar( PspReg_V0, &gCPUState.CPUControl[C0_SR]._u32 );
+	SLL( PspReg_V0, PspReg_V0, 2 );		// SR_CU1 is bit 29
+	if( !in_handler )
+	{
+		const CJumpLocation		unusable( BGEZ( PspReg_V0, CCodeLabel( nullptr ), true ) );
+		mCop1Checks.push_back( { unusable, GetRegisterSnapshot(), address, mDelaySlotResumeAddress, branch_delay_slot } );
+		return;
+	}
+
+	// Handlers are in the second buffer, too far away for a branch to the code in Finalise
+	const CJumpLocation			usable( BLTZ( PspReg_V0, CCodeLabel( nullptr ), true ) );
+	const CN64RegisterCachePSP	cache( mRegisterCache );
+	GenerateCop1Unusable( address, branch_delay_slot );
+	mRegisterCache = cache;
+	PatchJumpLong( usable, GetAssemblyBuffer()->GetLabel() );
+}
+
+void CCodeGeneratorPSP::GenerateCop1Unusable( u32 address, bool branch_delay_slot )
+{
+	SetVar( &gCPUState.CurrentPC, address );
+	if( branch_delay_slot )
+	{
+		SetVar( &gCPUState.Delay, EXEC_DELAY );
+		SetDelaySlotTargetPC();
+	}
+	FlushAllRegisters( mRegisterCache, true );
+	JAL( CCodeLabel( reinterpret_cast< const void * >( R4300_Exception_CopUnusuable ) ), true );
+	J( CCodeLabel( reinterpret_cast< const void * >( _ReturnFromDynaRecIfStuffToDo ) ), true );		// There is: the exception
+}
+
+
+//
+
 CJumpLocation CCodeGeneratorPSP::ExecuteNativeFunction( CCodeLabel speed_hack, bool check_return )
 {
+	if( check_return )
+	{
+		mNativeFunction = true;
+		SetVar( &gCPUState.CurrentPC, mEntryAddress );
+	}
+	StorePendingMult( mRegisterCache );
+	mRegisterCache.SetMultState( false, false );
+	ForgetBasePointers();
 	JAL( speed_hack, true );
 
 	if( check_return )
@@ -2010,6 +2369,7 @@ void	CCodeGeneratorPSP::GenerateSlowLoad( u32 current_pc, EPspReg psp_dst, EPspR
 
 	// Restore all registers BEFORE copying back final value
 	RestoreAllRegisters( mRegisterCache, current_regs );
+	if( current_regs.IsMultValid() )	ReloadMult();
 
 	// Copy return value to the destination register if we're not using V0
 	if( psp_dst != PspReg_V0 )
@@ -2019,6 +2379,215 @@ void	CCodeGeneratorPSP::GenerateSlowLoad( u32 current_pc, EPspReg psp_dst, EPspR
 
 	// Restore the state of the registers
 	mRegisterCache = current_regs;
+}
+
+
+//
+
+// A3 = (base + offset) & 3, for LWL/LWR. The register cache is left as it was.
+void	CCodeGeneratorPSP::ReloadUnalignedShift( EN64Reg n64_base, s16 offset )
+{
+	CN64RegisterCachePSP current_regs( mRegisterCache );
+	LoadRegisterLo( PspReg_A3, n64_base );
+	mRegisterCache = current_regs;
+
+	ADDIU( PspReg_A3, PspReg_A3, offset );
+	ANDI( PspReg_A3, PspReg_A3, 3 );
+}
+
+
+//
+
+//	K0 and K1 hold host pointers for the two N64 registers last used as a base address
+
+void	CCodeGeneratorPSP::ForgetBasePointer( EN64Reg n64_reg )
+{
+	for( SBasePointer & pointer : mBasePointers )
+	{
+		if( pointer.Base == n64_reg )	pointer.Base = N64Reg_R0;
+	}
+}
+
+void	CCodeGeneratorPSP::ForgetBasePointers()
+{
+	mBasePointers[ 0 ].Base = mBasePointers[ 1 ].Base = N64Reg_R0;
+	mNextBasePointer = 0;
+}
+
+
+//	The value of a base register, for a slow path: without changing the state of the register cache,
+//	which has to be the same again when the slow path joins the fast one.
+
+EPspReg	CCodeGeneratorPSP::GetBaseWithoutCaching( EN64Reg n64_base, EPspReg scratch_reg )
+{
+	if( mRegisterCache.IsCached( n64_base, 0 ) && mRegisterCache.IsValid( n64_base, 0 ) )
+	{
+		return mRegisterCache.GetCachedReg( n64_base, 0 );
+	}
+	if( mRegisterCache.IsKnownValue( n64_base, 0 ) )
+	{
+		LoadConstant( scratch_reg, mRegisterCache.GetKnownValue( n64_base, 0 )._s32 );
+	}
+	else
+	{
+		GetVar( scratch_reg, &gGPR[ n64_base ]._u32_0 );
+	}
+	return scratch_reg;
+}
+
+
+//	After the C code of a slow path, which may use the kernel and with that K0 and K1.
+//	failed_idx: the pointer of the access itself, which isn't to RAM. V0 and A3 are kept.
+
+void	CCodeGeneratorPSP::ReloadBasePointers( s32 failed_idx )
+{
+	for( s32 i = 0; i < 2; ++i )
+	{
+		const SBasePointer &	pointer( mBasePointers[ i ] );
+		const EPspReg			reg_pointer( i == 0 ? PspReg_K0 : PspReg_K1 );
+		if( pointer.Base == N64Reg_R0 )	continue;
+		if( i == failed_idx )
+		{
+			OR( reg_pointer, PspReg_R0, PspReg_R0 );
+			continue;
+		}
+		const EPspReg	reg_base( GetBaseWithoutCaching( pointer.Base, PspReg_A1 ) );
+		if( pointer.Checked )	SLT( PspReg_V1, reg_base, gMemUpperBoundReg );
+		ADDU( reg_pointer, reg_base, gMemoryBaseReg );
+		if( pointer.Checked )	MOVZ( reg_pointer, PspReg_R0, PspReg_V1 );
+	}
+}
+
+
+//	The load or store itself. Bytes and halfwords are swapped within their word: that can be done to the
+//	pointer alone if the offset is a multiple of 4.
+
+void	CCodeGeneratorPSP::GenerateMemoryAccess( EPspReg psp_reg, OpCodeValue op, EPspReg reg_pointer, s16 offset, u32 swizzle, bool address_done )
+{
+	if( swizzle != 0 )
+	{
+		if( ( offset & 3 ) == 0 )
+		{
+			if( !address_done )	XORI( PspReg_A0, reg_pointer, swizzle );
+		}
+		else
+		{
+			if( !address_done )	ADDIU( PspReg_A0, reg_pointer, offset );
+			XORI( PspReg_A0, PspReg_A0, swizzle );
+			offset = 0;
+		}
+		reg_pointer = PspReg_A0;
+	}
+	CAssemblyWriterPSP::LoadRegister( psp_reg, op, reg_pointer, offset );		// Loads and stores have the same format
+}
+
+
+//	Any load or store but LWL/LWR. The base register is checked once: until it changes, K0 or K1 has the
+//	host pointer, or 0 if it doesn't point to RAM. slow_path writes the call that handles the address in A0.
+
+template< typename SlowPath >
+void	CCodeGeneratorPSP::GenerateCheckedAccess( EPspReg psp_reg, EN64Reg n64_base, s16 offset, OpCodeValue op, u32 swizzle, SlowPath slow_path )
+{
+	const bool	stack( (n64_base == N64Reg_SP) & mStackInRam );
+	// Only the stack pointer is trusted. That an address was in RAM when the trace was recorded says nothing about
+	// the next time: Slugfest, Worms and others then call the same code with a pointer to the uncached segment.
+	const bool	in_ram( stack );
+	if( stack && swizzle != 0 )
+	{
+		// The stack pointer is a multiple of 4
+		offset ^= swizzle;
+		swizzle = 0;
+	}
+
+	s32		idx( mBasePointers[ 0 ].Base == n64_base ? 0 : mBasePointers[ 1 ].Base == n64_base ? 1 : -1 );
+	bool	found( idx >= 0 );
+	if( found && !mBasePointers[ idx ].Checked && !in_ram )
+	{
+		found = false;
+	}
+	if( idx < 0 )
+	{
+		idx = mBasePointers[ mNextBasePointer ].Base == N64Reg_R0 || mBasePointers[ mNextBasePointer ^ 1 ].Base != N64Reg_R0 ? mNextBasePointer : mNextBasePointer ^ 1;
+	}
+	mNextBasePointer = idx ^ 1;		// Replace the one that wasn't used last
+
+	const EPspReg	reg_pointer( idx == 0 ? PspReg_K0 : PspReg_K1 );
+
+	if( found ? !mBasePointers[ idx ].Checked : in_ram )
+	{
+		if( !found )
+		{
+			EPspReg	reg_base( GetRegisterAndLoadLo( n64_base, PspReg_A0 ) );
+			ADDU( reg_pointer, reg_base, gMemoryBaseReg );
+			mBasePointers[ idx ] = SBasePointer { n64_base, false };
+		}
+		GenerateMemoryAccess( psp_reg, op, reg_pointer, offset, swizzle, false );
+		return;
+	}
+
+	CJumpLocation	branch;
+	bool			address_done( false );
+	const bool		buffer_a( CAssemblyWriterPSP::IsBufferA() );
+	if( found )
+	{
+		branch = BEQ( reg_pointer, PspReg_R0, CCodeLabel( nullptr ), swizzle == 0 );
+		if( swizzle == 0 )
+		{
+			branch = FillDelaySlot( branch );
+		}
+		else
+		{
+			if( ( offset & 3 ) == 0 )	XORI( PspReg_A0, reg_pointer, swizzle );
+			else						ADDIU( PspReg_A0, reg_pointer, offset );
+			address_done = true;
+		}
+	}
+	else
+	{
+		//
+		//	This is a very quick check for 0x80000000 < address < 0x80r00000
+		//	If it's in range, we add the base pointer (already offset by 0x80000000)
+		//
+		EPspReg	reg_base( GetRegisterAndLoadLo( n64_base, PspReg_A0 ) );
+		SLT( PspReg_V1, reg_base, gMemUpperBoundReg );
+		branch = BEQ( PspReg_V1, PspReg_R0, CCodeLabel( nullptr ), false );
+		ADDU( reg_pointer, reg_base, gMemoryBaseReg );
+		mBasePointers[ idx ] = SBasePointer { n64_base, true };
+	}
+	GenerateMemoryAccess( psp_reg, op, reg_pointer, offset, swizzle, address_done );
+
+	// The handler goes to the second buffer. If this code is there already, jump over it
+	CJumpLocation	skip;
+	if( !buffer_a )	skip = J( CCodeLabel( nullptr ), true );
+	CCodeLabel		continue_location( GetAssemblyBuffer()->GetLabel() );
+	if( buffer_a )	CAssemblyWriterPSP::SetBufferB();
+	CCodeLabel		handler_label( GetAssemblyBuffer()->GetLabel() );
+
+	EPspReg	reg_address( GetBaseWithoutCaching( n64_base, PspReg_A0 ) );
+	if( offset != 0 )
+	{
+		ADDIU( PspReg_A0, reg_address, offset );
+		reg_address = PspReg_A0;
+	}
+	if( swizzle != 0 )
+	{
+		XORI( PspReg_A0, reg_address, swizzle );
+		reg_address = PspReg_A0;
+	}
+	slow_path( reg_address );
+	ReloadBasePointers( idx );
+
+	if( buffer_a )
+	{
+		J( continue_location, true );
+		CAssemblyWriterPSP::SetBufferA();
+		mAddressCheckFixups.push_back( SAddressCheckFixup( branch, handler_label ) );
+	}
+	else
+	{
+		PatchJumpLong( branch, handler_label );
+		PatchJumpLong( skip, GetAssemblyBuffer()->GetLabel() );
+	}
 }
 
 
@@ -2040,79 +2609,49 @@ void	CCodeGeneratorPSP::GenerateLoad( u32 current_pc,
 		return;
 	}
 
+	if( load_op != OP_LWL )
+	{
+		GenerateCheckedAccess( psp_dst, n64_base, offset, load_op, swizzle, [ & ]( EPspReg reg_address )
+		{
+#ifdef ENABLE_LWC1
+			if( load_op == OP_LWC1 )
+			{
+				GenerateSlowLoad( current_pc, PspReg_V0, reg_address, p_read_memory );
+				// Copy return value to the FPU destination register
+				MTC1( (EPspFloatReg)psp_dst, PspReg_V0 );
+				return;
+			}
+#endif
+			GenerateSlowLoad( current_pc, psp_dst, reg_address, p_read_memory );
+		} );
+		return;
+	}
+
 	EPspReg		reg_base( GetRegisterAndLoadLo( n64_base, PspReg_A0 ) );
 	EPspReg		reg_address( reg_base );
 
-    if( load_op == OP_LWL )	//We handle both LWL & LWR here
-    {
-		if(offset != 0)
-		{
-			ADDIU( PspReg_A0, reg_address, offset );    //base + offset
-			reg_address = PspReg_A0;
-			offset = 0;
-		}
+	// LWL/LWR keep the byte offset in A3, which the C code behind a slow load may overwrite
+	const s16	unaligned_offset( offset );
 
-		ANDI( PspReg_A3, reg_address, 3 );				//copy two LSB bits to A3, used later for mask
-		XOR( PspReg_A0, reg_address, PspReg_A3);		//zero two LSB bits in address
-
-		//Dont cache the current pointer to K0 reg because the address is mangled by the XOR
-		if( (n64_base == N64Reg_SP) | (gMemoryAccessOptimisation & mQuickLoad) )
-		{
-			ADDU( PspReg_A0, PspReg_A0, gMemoryBaseReg );
-			CAssemblyWriterPSP::LoadRegister( psp_dst, OP_LW, PspReg_A0, 0 );
-			return;
-		}
-
-		load_op = OP_LW;
-		reg_address = PspReg_A0;
-	}
-	else
+	if(offset != 0)
 	{
-		if( (n64_base == N64Reg_SP) | (gMemoryAccessOptimisation & mQuickLoad) )
-		{
-			if( swizzle != 0 )
-			{
-				if( offset != 0 )
-				{
-					ADDIU( PspReg_A0, reg_address, offset );
-					reg_address = PspReg_A0;
-					offset = 0;
-				}
-
-				XORI( PspReg_A0, reg_address, swizzle );
-				ADDU( PspReg_A0, PspReg_A0, gMemoryBaseReg );
-				CAssemblyWriterPSP::LoadRegister( psp_dst, load_op, PspReg_A0, offset );
-				return;
-			}
-
-			//Re use old base register if consegutive accesses from same base register //Corn
-			if( n64_base == mPreviousLoadBase )
-			{
-				CAssemblyWriterPSP::LoadRegister( psp_dst, load_op, PspReg_K0, offset );
-				return;
-			}
-			else
-			{
-				ADDU( PspReg_K0, reg_address, gMemoryBaseReg );
-				CAssemblyWriterPSP::LoadRegister( psp_dst, load_op, PspReg_K0, offset );
-				mPreviousLoadBase = n64_base;
-				return;
-			}
-		}
-	}
-
-	if( swizzle != 0 )
-	{
-		if( offset != 0 )
-		{
-			ADDIU( PspReg_A0, reg_address, offset );
-			reg_address = PspReg_A0;
-			offset = 0;
-		}
-
-		XORI( PspReg_A0, reg_address, swizzle );
+		ADDIU( PspReg_A0, reg_address, offset );    //base + offset
 		reg_address = PspReg_A0;
+		offset = 0;
 	}
+
+	ANDI( PspReg_A3, reg_address, 3 );				//copy two LSB bits to A3, used later for mask
+	XOR( PspReg_A0, reg_address, PspReg_A3);		//zero two LSB bits in address
+
+	if( (n64_base == N64Reg_SP) & mStackInRam )
+	{
+		ADDU( PspReg_A0, PspReg_A0, gMemoryBaseReg );
+		CAssemblyWriterPSP::LoadRegister( psp_dst, OP_LW, PspReg_A0, 0 );
+		return;
+	}
+
+	load_op = OP_LW;
+	reg_address = PspReg_A0;
 
 	//
 	//	If the fast load failed, we need to perform a 'slow' load going through a handler routine
@@ -2140,23 +2679,9 @@ void	CCodeGeneratorPSP::GenerateLoad( u32 current_pc,
 		CAssemblyWriterPSP::SetBufferB();
 
 		CCodeLabel		handler_label( GetAssemblyBuffer()->GetLabel() );
-		if( offset != 0 )
-		{
-			ADDIU( PspReg_A0, reg_address, offset );
-			reg_address = PspReg_A0;
-		}
-#ifdef ENABLE_LWC1
-		if( load_op == OP_LWC1 )
-		{
-			GenerateSlowLoad( current_pc, PspReg_V0, reg_address, p_read_memory );
-			// Copy return value to the FPU destination register
-			MTC1( (EPspFloatReg)psp_dst, PspReg_V0 );
-		}
-		else
-#endif
-		{
-			GenerateSlowLoad( current_pc, psp_dst, reg_address, p_read_memory );
-		}
+		GenerateSlowLoad( current_pc, psp_dst, reg_address, p_read_memory );
+		ReloadUnalignedShift( n64_base, unaligned_offset );
+		ReloadBasePointers( -1 );
 
 		CJumpLocation	ret_handler( J( continue_location, true ) );
 		CAssemblyWriterPSP::SetBufferA();
@@ -2179,23 +2704,9 @@ void	CCodeGeneratorPSP::GenerateLoad( u32 current_pc,
 		CJumpLocation branch( BNEL( PspReg_V1, PspReg_R0, CCodeLabel( nullptr ), false ) );
 		CAssemblyWriterPSP::LoadRegister( psp_dst, load_op, PspReg_A1, offset );
 
-		if( offset != 0 )
-		{
-			ADDIU( PspReg_A0, reg_address, offset );
-			reg_address = PspReg_A0;
-		}
-#ifdef ENABLE_LWC1
-		if( load_op == OP_LWC1 )
-		{
-			GenerateSlowLoad( current_pc, PspReg_V0, reg_address, p_read_memory );
-			// Copy return value to the FPU destination register
-			MTC1( (EPspFloatReg)psp_dst, PspReg_V0 );
-		}
-		else
-#endif
-		{
-			GenerateSlowLoad( current_pc, psp_dst, reg_address, p_read_memory );
-		}
+		GenerateSlowLoad( current_pc, psp_dst, reg_address, p_read_memory );
+		ReloadUnalignedShift( n64_base, unaligned_offset );
+		ReloadBasePointers( -1 );
 
 		PatchJumpLong( branch, GetAssemblyBuffer()->GetLabel() );
 	}
@@ -2334,6 +2845,7 @@ inline void	CCodeGeneratorPSP::GenerateSlowStore( u32 current_pc, EPspReg psp_sr
 
 	// Restore all registers BEFORE copying back final value
 	RestoreAllRegisters( mRegisterCache, current_regs );
+	if( current_regs.IsMultValid() )	ReloadMult();
 
 	// Restore the state of the registers
 	mRegisterCache = current_regs;
@@ -2358,115 +2870,18 @@ void	CCodeGeneratorPSP::GenerateStore( u32 current_pc,
 		return;
 	}
 
-	EPspReg		reg_base( GetRegisterAndLoadLo( n64_base, PspReg_A0 ) );
-	EPspReg		reg_address( reg_base );
-
-	if( (n64_base == N64Reg_SP) | (gMemoryAccessOptimisation & mQuickLoad) )
+	GenerateCheckedAccess( psp_src, n64_base, offset, store_op, swizzle, [ & ]( EPspReg reg_address )
 	{
-		if( swizzle != 0 )
-		{
-			if( offset != 0 )
-			{
-				ADDIU( PspReg_A0, reg_address, offset );
-				reg_address = PspReg_A0;
-				offset = 0;
-			}
-
-			XORI( PspReg_A0, reg_address, swizzle );
-			ADDU( PspReg_A0, PspReg_A0, gMemoryBaseReg );
-			CAssemblyWriterPSP::StoreRegister( psp_src, store_op, PspReg_A0, offset );
-			return;
-		}
-
-		//Re use old base register if consegutive accesses from same base register //Corn
-		if( n64_base == mPreviousStoreBase )
-		{
-			CAssemblyWriterPSP::StoreRegister( psp_src, store_op, PspReg_K1, offset );
-			return;
-		}
-		else
-		{
-			ADDU( PspReg_K1, reg_address, gMemoryBaseReg );
-			CAssemblyWriterPSP::StoreRegister( psp_src, store_op, PspReg_K1, offset );
-			mPreviousStoreBase = n64_base;
-			return;
-		}
-	}
-
-	if( swizzle != 0 )
-	{
-		if( offset != 0 )
-		{
-			ADDIU( PspReg_A0, reg_address, offset );
-			reg_address = PspReg_A0;
-			offset = 0;
-		}
-
-		XORI( PspReg_A0, reg_address, swizzle );
-		reg_address = PspReg_A0;
-	}
-
-	if( CAssemblyWriterPSP::IsBufferA() )
-	{
-		SLT( PspReg_V1, reg_address, gMemUpperBoundReg );	// V1 = upper < address
-		CJumpLocation branch( BEQ( PspReg_V1, PspReg_R0, CCodeLabel( nullptr ), false ) );
-		ADDU( PspReg_V0, reg_address, gMemoryBaseReg );
-		CAssemblyWriterPSP::StoreRegister( psp_src, store_op, PspReg_V0, offset );
-
-		CCodeLabel		continue_location( GetAssemblyBuffer()->GetLabel() );
-
-		//
-		//	Generate the handler code in the secondary buffer
-		//
-		CAssemblyWriterPSP::SetBufferB();
-
-		CCodeLabel		handler_label( GetAssemblyBuffer()->GetLabel() );
-		if( offset != 0 )
-		{
-			ADDIU( PspReg_A0, reg_address, offset );
-			reg_address = PspReg_A0;
-		}
+		EPspReg	reg_value( psp_src );
 #ifdef ENABLE_SWC1
 		if( store_op == OP_SWC1 )
 		{	//Move value from FPU to CPU
 			MFC1( PspReg_A1, (EPspFloatReg)psp_src );
-			psp_src = PspReg_A1;
+			reg_value = PspReg_A1;
 		}
 #endif
-		GenerateSlowStore( current_pc, psp_src, reg_address, p_write_memory );
-
-		CJumpLocation	ret_handler( J( continue_location, true ) );
-		CAssemblyWriterPSP::SetBufferA();
-
-
-		//
-		//	Keep track of the details we need to generate the jump to the distant handler function
-		//
-		mAddressCheckFixups.push_back( SAddressCheckFixup( branch, handler_label ) );
-	}
-	else
-	{
-		SLT( PspReg_V1, reg_address, gMemUpperBoundReg );	// V1 = upper < address
-		ADDU( PspReg_V0, reg_address, gMemoryBaseReg );
-		CJumpLocation branch( BNEL( PspReg_V1, PspReg_R0, CCodeLabel( nullptr ), false ) );
-		CAssemblyWriterPSP::StoreRegister( psp_src, store_op, PspReg_V0, offset );
-
-		if( offset != 0 )
-		{
-			ADDIU( PspReg_A0, reg_address, offset );
-			reg_address = PspReg_A0;
-		}
-#ifdef ENABLE_SWC1
-		if( store_op == OP_SWC1 )
-		{	//Move value from FPU to CPU
-			MFC1( PspReg_A1, (EPspFloatReg)psp_src );
-			psp_src = PspReg_A1;
-		}
-#endif
-		GenerateSlowStore( current_pc, psp_src, reg_address, p_write_memory );
-
-		PatchJumpLong( branch, GetAssemblyBuffer()->GetLabel() );
-	}
+		GenerateSlowStore( current_pc, reg_value, reg_address, p_write_memory );
+	} );
 }
 
 
@@ -2474,6 +2889,8 @@ void	CCodeGeneratorPSP::GenerateStore( u32 current_pc,
 
 inline void	CCodeGeneratorPSP::GenerateCACHE( EN64Reg base, s16 offset, u32 cache_op )
 {
+	ForgetBasePointers();
+
 	//u32 cache_op  = op_code.rt;
 	//u32 address = (u32)( gGPR[op_code.base]._s32_0 + (s32)(s16)op_code.immediate );
 
@@ -2487,13 +2904,15 @@ inline void	CCodeGeneratorPSP::GenerateCACHE( EN64Reg base, s16 offset, u32 cach
 	{
 		// Index_Invalidate_I can drop code from any address (see R4300_CACHE)
 		FlushAllRegisters(mRegisterCache, true);
-		JAL( CCodeLabel( reinterpret_cast< const void * >( CPU_InvalidateICache ) ), true );
+		LoadRegister(PspReg_A0, base, 0);
+		JAL( CCodeLabel( reinterpret_cast< const void * >( CPU_InvalidateICacheLine ) ), false );
+		ADDIU(PspReg_A0, PspReg_A0, offset);
 	}
 	else if(cache == 0 && action == 4)
 	{
 		FlushAllRegisters(mRegisterCache, true);
 		LoadRegister(PspReg_A0, base, 0);
-		ADDI(PspReg_A0, PspReg_A0, offset);
+		ADDIU(PspReg_A0, PspReg_A0, offset);	// ADDI would trap on overflow
 		JAL( CCodeLabel( reinterpret_cast< const void * >( CPU_InvalidateICacheRange ) ), false );
 		ORI(PspReg_A1, PspReg_R0, 0x20);
 	}
@@ -2533,9 +2952,9 @@ inline void	CCodeGeneratorPSP::GenerateJR( EN64Reg rs, const SBranchDetails * p_
 	//SetVar( &gCPUState.Delay, DO_DELAY );
 	//*p_branch_jump = GenerateBranchIfNotEqual( &gCPUState.TargetPC, p_branch->TargetAddress, CCodeLabel() );
 
-	SetVar( &gCPUState.TargetPC, reg_lo );
-	//SetVar( &gCPUState.Delay, DO_DELAY );
-	*p_branch_jump = GenerateBranchIfNotEqual( reg_lo, p_branch->TargetAddress, CCodeLabel() );
+	LoadConstant( PspReg_A0, p_branch->TargetAddress );
+	SetVar( &gCPUState.TargetPC, reg_lo );		// Goes to the delay slot
+	*p_branch_jump = BNE( reg_lo, PspReg_A0, CCodeLabel(), true );
 }
 
 
@@ -2554,11 +2973,12 @@ inline void	CCodeGeneratorPSP::GenerateJALR( EN64Reg rs, EN64Reg rd, u32 address
 	//*p_branch_jump = GenerateBranchIfNotEqual( &gCPUState.TargetPC, p_branch->TargetAddress, CCodeLabel() );
 	//LoadConstant( savereg_lo, address + 8 );
 	//UpdateRegister( rd, savereg_lo, URO_HI_SIGN_EXTEND, PspReg_V0 );
-	SetRegister32s(rd, address + 8);
+	if( rd != N64Reg_R0 )	SetRegister32s(rd, address + 8);
 
 	EPspReg reg_lo( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
-	SetVar( &gCPUState.TargetPC, reg_lo );
-	*p_branch_jump = GenerateBranchIfNotEqual( reg_lo, p_branch->TargetAddress, CCodeLabel() );
+	LoadConstant( PspReg_A0, p_branch->TargetAddress );
+	SetVar( &gCPUState.TargetPC, reg_lo );		// Goes to the delay slot
+	*p_branch_jump = BNE( reg_lo, PspReg_A0, CCodeLabel(), true );
 }
 
 
@@ -2568,7 +2988,7 @@ inline void	CCodeGeneratorPSP::GenerateMFLO( EN64Reg rd )
 {
 	//gGPR[ op_code.rd ]._u64 = gCPUState.MultLo._u64;
 
-	if( mMultIsValid )
+	if( mRegisterCache.IsMultValid() )
 	{
 		EPspReg	reg_lo( GetRegisterNoLoadLo( rd, PspReg_A0 ) );
 		MFLO( reg_lo );
@@ -2593,7 +3013,7 @@ inline void	CCodeGeneratorPSP::GenerateMFHI( EN64Reg rd )
 {
 	//gGPR[ op_code.rd ]._u64 = gCPUState.MultHi._u64;
 
-	if( mMultIsValid )
+	if( mRegisterCache.IsMultValid() )
 	{
 		EPspReg	reg_lo( GetRegisterNoLoadLo( rd, PspReg_V0 ) );
 		MFHI( reg_lo );
@@ -2616,7 +3036,8 @@ inline void	CCodeGeneratorPSP::GenerateMFHI( EN64Reg rd )
 
 inline void	CCodeGeneratorPSP::GenerateMTLO( EN64Reg rs )
 {
-	mMultIsValid = false;
+	StorePendingMult( mRegisterCache );
+	mRegisterCache.SetMultState( false, false );
 
 	//gCPUState.MultLo._u64 = gGPR[ op_code.rs ]._u64;
 
@@ -2632,7 +3053,8 @@ inline void	CCodeGeneratorPSP::GenerateMTLO( EN64Reg rs )
 
 inline void	CCodeGeneratorPSP::GenerateMTHI( EN64Reg rs )
 {
-	mMultIsValid = false;
+	StorePendingMult( mRegisterCache );
+	mRegisterCache.SetMultState( false, false );
 
 	//gCPUState.MultHi._u64 = gGPR[ op_code.rs ]._u64;
 
@@ -2648,8 +3070,6 @@ inline void	CCodeGeneratorPSP::GenerateMTHI( EN64Reg rs )
 
 inline void	CCodeGeneratorPSP::GenerateMULT( EN64Reg rs, EN64Reg rt )
 {
-	mMultIsValid = true;
-
 	//s64 dwResult = (s64)gGPR[ op_code.rs ]._s32_0 * (s64)gGPR[ op_code.rt ]._s32_0;
 	//gCPUState.MultLo = (s64)(s32)(dwResult);
 	//gCPUState.MultHi = (s64)(s32)(dwResult >> 32);
@@ -2658,20 +3078,7 @@ inline void	CCodeGeneratorPSP::GenerateMULT( EN64Reg rs, EN64Reg rt )
 	EPspReg	reg_lo_b( GetRegisterAndLoadLo( rt, PspReg_A0 ) );
 
 	MULT( reg_lo_a, reg_lo_b );
-
-	MFLO( PspReg_V0 );
-	MFHI( PspReg_A0 );
-
-	SetVar( &gCPUState.MultLo._u32_0, PspReg_V0 );
-	SetVar( &gCPUState.MultHi._u32_0, PspReg_A0 );
-
-#ifdef ENABLE_64BIT
-	SRA( PspReg_V0, PspReg_V0, 0x1f );		// Sign extend
-	SRA( PspReg_A0, PspReg_A0, 0x1f );		// Sign extend
-
-	SetVar( &gCPUState.MultLo._u32_1, PspReg_V0 );
-	SetVar( &gCPUState.MultHi._u32_1, PspReg_A0 );
-#endif
+	mRegisterCache.SetMultState( true, true );
 }
 
 
@@ -2679,8 +3086,6 @@ inline void	CCodeGeneratorPSP::GenerateMULT( EN64Reg rs, EN64Reg rt )
 
 inline void	CCodeGeneratorPSP::GenerateMULTU( EN64Reg rs, EN64Reg rt )
 {
-	mMultIsValid = true;
-
 	//u64 dwResult = (u64)gGPR[ op_code.rs ]._u32_0 * (u64)gGPR[ op_code.rt ]._u32_0;
 	//gCPUState.MultLo = (s64)(s32)(dwResult);
 	//gCPUState.MultHi = (s64)(s32)(dwResult >> 32);
@@ -2689,19 +3094,7 @@ inline void	CCodeGeneratorPSP::GenerateMULTU( EN64Reg rs, EN64Reg rt )
 	EPspReg	reg_lo_b( GetRegisterAndLoadLo( rt, PspReg_A0 ) );
 
 	MULTU( reg_lo_a, reg_lo_b );
-
-	MFLO( PspReg_V0 );
-	MFHI( PspReg_A0 );
-
-	SetVar( &gCPUState.MultLo._u32_0, PspReg_V0 );
-	SetVar( &gCPUState.MultHi._u32_0, PspReg_A0 );
-
-	//Yoshi and DOOM64 must have sign extension //Corn
-	SRA( PspReg_V0, PspReg_V0, 0x1f );		// Sign extend
-	SRA( PspReg_A0, PspReg_A0, 0x1f );		// Sign extend
-
-	SetVar( &gCPUState.MultLo._u32_1, PspReg_V0 );
-	SetVar( &gCPUState.MultHi._u32_1, PspReg_A0 );
+	mRegisterCache.SetMultState( true, true );
 }
 
 
@@ -2712,16 +3105,13 @@ inline void	CCodeGeneratorPSP::GenerateMULTU( EN64Reg rs, EN64Reg rt )
 // Allegrex leaves HI/LO undefined on a zero divisor, so branch around the divide.
 void	CCodeGeneratorPSP::GenerateDivide( EN64Reg rs, EN64Reg rt, bool is_signed )
 {
-	// Results go to gCPUState (both halves), so MFLO/MFHI must reload them.
-	mMultIsValid = false;
-
 	EPspReg	reg_lo_rs( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
 	EPspReg	reg_lo_rt( GetRegisterAndLoadLo( rt, PspReg_A0 ) );
 
 	CJumpLocation	divisor_ok( BNE( reg_lo_rt, PspReg_R0, CCodeLabel(nullptr), true ) );
 
 	// Divisor is zero
-	OR( PspReg_A2, PspReg_R0, reg_lo_rs );			// HI = rs
+	MTHI( reg_lo_rs );								// HI = rs
 	if( is_signed )
 	{
 		SLT( PspReg_A1, reg_lo_rs, PspReg_R0 );		// A1 = rs < 0
@@ -2732,21 +3122,15 @@ void	CCodeGeneratorPSP::GenerateDivide( EN64Reg rs, EN64Reg rt, bool is_signed )
 	{
 		ADDIU( PspReg_A1, PspReg_R0, -1 );			// LO = -1
 	}
-	CJumpLocation	skip_divide( BEQ( PspReg_R0, PspReg_R0, CCodeLabel(nullptr), true ) );
+	CJumpLocation	skip_divide( BEQ( PspReg_R0, PspReg_R0, CCodeLabel(nullptr), false ) );
+	MTLO( PspReg_A1 );
 
 	PatchJumpLong( divisor_ok, GetAssemblyBuffer()->GetLabel() );
 	if( is_signed )	DIV( reg_lo_rs, reg_lo_rt );
 	else			DIVU( reg_lo_rs, reg_lo_rt );
-	MFLO( PspReg_A1 );
-	MFHI( PspReg_A2 );
 
 	PatchJumpLong( skip_divide, GetAssemblyBuffer()->GetLabel() );
-	SetVar( &gCPUState.MultLo._u32_0, PspReg_A1 );
-	SetVar( &gCPUState.MultHi._u32_0, PspReg_A2 );
-	SRA( PspReg_A1, PspReg_A1, 0x1f );		// Sign extend
-	SRA( PspReg_A2, PspReg_A2, 0x1f );		// Sign extend
-	SetVar( &gCPUState.MultLo._u32_1, PspReg_A1 );
-	SetVar( &gCPUState.MultHi._u32_1, PspReg_A2 );
+	mRegisterCache.SetMultState( true, true );
 }
 
 inline void	CCodeGeneratorPSP::GenerateDIV( EN64Reg rs, EN64Reg rt )
@@ -2837,7 +3221,7 @@ inline void	CCodeGeneratorPSP::GenerateSUBU( EN64Reg rd, EN64Reg rs, EN64Reg rt 
 
 inline void	CCodeGeneratorPSP::GenerateDDIVU( EN64Reg rs, EN64Reg rt )
 {
-	mMultIsValid = false;
+	mRegisterCache.SetMultState( false, false );
 
 	EPspReg	reg_lo_a( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 	EPspReg	reg_hi_a( GetRegisterAndLoadHi( rs, PspReg_A1 ) );
@@ -2857,7 +3241,7 @@ inline void	CCodeGeneratorPSP::GenerateDDIVU( EN64Reg rs, EN64Reg rt )
 
 inline void	CCodeGeneratorPSP::GenerateDDIV( EN64Reg rs, EN64Reg rt )
 {
-	mMultIsValid = false;
+	mRegisterCache.SetMultState( false, false );
 
 	EPspReg	reg_lo_a( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 	EPspReg	reg_hi_a( GetRegisterAndLoadHi( rs, PspReg_A1 ) );
@@ -2877,7 +3261,7 @@ inline void	CCodeGeneratorPSP::GenerateDDIV( EN64Reg rs, EN64Reg rt )
 
 inline void	CCodeGeneratorPSP::GenerateDMULTU( EN64Reg rs, EN64Reg rt )
 {
-	mMultIsValid = false;
+	mRegisterCache.SetMultState( false, false );
 
 	EPspReg	reg_lo_a( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 	EPspReg	reg_hi_a( GetRegisterAndLoadHi( rs, PspReg_A1 ) );
@@ -2897,7 +3281,7 @@ inline void	CCodeGeneratorPSP::GenerateDMULTU( EN64Reg rs, EN64Reg rt )
 
 inline void	CCodeGeneratorPSP::GenerateDMULT( EN64Reg rs, EN64Reg rt )
 {
-	mMultIsValid = false;
+	mRegisterCache.SetMultState( false, false );
 
 	EPspReg	reg_lo_a( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 	EPspReg	reg_hi_a( GetRegisterAndLoadHi( rs, PspReg_A1 ) );
@@ -2923,6 +3307,8 @@ inline void	CCodeGeneratorPSP::GenerateDADDIU( EN64Reg rt, EN64Reg rs, s16 immed
 	}
 	else
 	{
+		if( rt == rs )	ResolvePendingHi( rt );		// The lower word is replaced first
+
 		EPspReg	reg_lo_d( GetRegisterNoLoadLo( rt, PspReg_V0 ) );
 		EPspReg	reg_lo_a( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 
@@ -2943,6 +3329,10 @@ inline void	CCodeGeneratorPSP::GenerateDADDIU( EN64Reg rt, EN64Reg rs, s16 immed
 		EPspReg	reg_hi_a( GetRegisterAndLoadHi( rs, PspReg_A0 ) );
 
 		ADDU( reg_hi_d, PspReg_A1, reg_hi_a );		// Add on overflow
+		if( immediate < 0 )
+		{
+			ADDIU( reg_hi_d, reg_hi_d, -1 );		// Upper word of the sign extended immediate
+		}
 		StoreRegisterHi( rt, reg_hi_d );
 	}
 }
@@ -2953,6 +3343,13 @@ inline void	CCodeGeneratorPSP::GenerateDADDIU( EN64Reg rt, EN64Reg rs, s16 immed
 inline void	CCodeGeneratorPSP::GenerateDADDU( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 {
 	//gGPR[ op_code.rd ]._u64 = gGPR[ op_code.rt ]._u64 + gGPR[ op_code.rs ]._u64
+
+	if( (rs == N64Reg_R0) | (rt == N64Reg_R0) )
+	{
+		GenerateOR( rd, rs, rt );		// Just a copy
+		return;
+	}
+	if( (rd == rs) | (rd == rt) )	ResolvePendingHi( rd );		// The lower word is replaced first
 
 	//890c250:	00c41021 	addu	d_lo,a_lo,b_lo
 	//890c254:	0046402b 	sltu	t0,d_lo,a_lo
@@ -2966,9 +3363,16 @@ inline void	CCodeGeneratorPSP::GenerateDADDU( EN64Reg rd, EN64Reg rs, EN64Reg rt
 	EPspReg	reg_lo_a( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 	EPspReg	reg_lo_b( GetRegisterAndLoadLo( rt, PspReg_A1 ) );
 
-	ADDU( reg_lo_d, reg_lo_a, reg_lo_b );
-    //Assumes that just one of the source regs are the same as DST
-	SLTU( PspReg_V1, reg_lo_d, reg_lo_d == reg_lo_a ? reg_lo_b : reg_lo_a  );		// Overflowed?
+	if( (reg_lo_d == reg_lo_a) & (reg_lo_d == reg_lo_b) )
+	{
+		SLT( PspReg_V1, reg_lo_a, PspReg_R0 );		// x + x overflows if the top bit of x is set
+		ADDU( reg_lo_d, reg_lo_a, reg_lo_b );
+	}
+	else
+	{
+		ADDU( reg_lo_d, reg_lo_a, reg_lo_b );
+		SLTU( PspReg_V1, reg_lo_d, reg_lo_d == reg_lo_a ? reg_lo_b : reg_lo_a  );		// Overflowed?
+	}
 	StoreRegisterLo( rd, reg_lo_d );
 
 	EPspReg	reg_hi_d( GetRegisterNoLoadHi( rd, PspReg_V0 ) );
@@ -2986,6 +3390,31 @@ inline void	CCodeGeneratorPSP::GenerateDADDU( EN64Reg rd, EN64Reg rs, EN64Reg rt
 inline void	CCodeGeneratorPSP::GenerateAND( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 {
 	//gGPR[ op_code.rd ]._u64 = gGPR[ op_code.rs ]._u64 & gGPR[ op_code.rt ]._u64;
+
+	if( !N64Reg_DontNeedSign( rd ) && IsHiSignExtended( rs ) && IsHiSignExtended( rt ) )
+	{
+		// Then so is the result
+		if( mRegisterCache.IsKnownValue( rs, 0 ) & mRegisterCache.IsKnownValue( rt, 0 ) )
+		{
+			SetRegister32s( rd, mRegisterCache.GetKnownValue( rs, 0 )._s32 & mRegisterCache.GetKnownValue( rt, 0 )._s32 );
+			return;
+		}
+
+		if( (rs == N64Reg_R0) | (rt == N64Reg_R0) )
+		{
+			SetRegister64( rd, 0, 0 );
+			return;
+		}
+
+		const bool	hi_clear( (mRegisterCache.IsKnownValue( rs, 1 ) && mRegisterCache.GetKnownValue( rs, 1 )._u32 == 0) || (mRegisterCache.IsKnownValue( rt, 1 ) && mRegisterCache.GetKnownValue( rt, 1 )._u32 == 0) );
+		EPspReg	reg_d( GetRegisterNoLoadLo( rd, PspReg_V0 ) );
+		EPspReg	reg_a( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
+		EPspReg	reg_b( GetRegisterAndLoadLo( rt, PspReg_A0 ) );
+		AND( reg_d, reg_a, reg_b );
+		UpdateRegister( rd, reg_d, hi_clear ? URO_HI_CLEAR : URO_HI_SIGN_EXTEND );
+		return;
+	}
+	if( (rd == rs) | (rd == rt) )	ResolvePendingHi( rd );		// The lower word is replaced first
 
 	bool HiIsDone = false;
 
@@ -3008,7 +3437,8 @@ inline void	CCodeGeneratorPSP::GenerateAND( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 		HiIsDone = true;
 	}
 
-	if (mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
+	// Fold the lower word only if nothing else is left to do for the upper one
+	if (HiIsDone & mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
 	{
 		SetRegister(rd, 0, mRegisterCache.GetKnownValue(rs, 0)._u32 & mRegisterCache.GetKnownValue(rt, 0)._u32 );
 	}
@@ -3043,6 +3473,37 @@ void	CCodeGeneratorPSP::GenerateOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 {
 	//gGPR[ op_code.rd ]._u64 = gGPR[ op_code.rs ]._u64 | gGPR[ op_code.rt ]._u64;
 
+	if( !N64Reg_DontNeedSign( rd ) && IsHiSignExtended( rs ) && IsHiSignExtended( rt ) )
+	{
+		// Then so is the result
+		if( mRegisterCache.IsKnownValue( rs, 0 ) & mRegisterCache.IsKnownValue( rt, 0 ) )
+		{
+			SetRegister32s( rd, mRegisterCache.GetKnownValue( rs, 0 )._s32 | mRegisterCache.GetKnownValue( rt, 0 )._s32 );
+			return;
+		}
+
+		if( (rs == N64Reg_R0) | (rt == N64Reg_R0) )
+		{
+			// A copy: load straight into the destination if it is cached
+			const EN64Reg	src( rs == N64Reg_R0 ? rt : rs );
+			if( src == rd )	return;
+			const bool		src_hi_clear( mRegisterCache.IsKnownValue( src, 1 ) && mRegisterCache.GetKnownValue( src, 1 )._u32 == 0 );
+			EPspReg reg_copy( GetRegisterNoLoadLo( rd, PspReg_V0 ) );
+			LoadRegisterLo( reg_copy, src );
+			UpdateRegister( rd, reg_copy, src_hi_clear ? URO_HI_CLEAR : URO_HI_SIGN_EXTEND );
+			return;
+		}
+
+		const bool	hi_clear( (mRegisterCache.IsKnownValue( rs, 1 ) && mRegisterCache.GetKnownValue( rs, 1 )._u32 == 0) && (mRegisterCache.IsKnownValue( rt, 1 ) && mRegisterCache.GetKnownValue( rt, 1 )._u32 == 0) );
+		EPspReg	reg_d( GetRegisterNoLoadLo( rd, PspReg_V0 ) );
+		EPspReg	reg_a( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
+		EPspReg	reg_b( GetRegisterAndLoadLo( rt, PspReg_A0 ) );
+		OR( reg_d, reg_a, reg_b );
+		UpdateRegister( rd, reg_d, hi_clear ? URO_HI_CLEAR : URO_HI_SIGN_EXTEND );
+		return;
+	}
+	if( (rd == rs) | (rd == rt) )	ResolvePendingHi( rd );		// The lower word is replaced first
+
 	bool HiIsDone = false;
 
 	if (mRegisterCache.IsKnownValue(rs, 1) & mRegisterCache.IsKnownValue(rt, 1))
@@ -3057,7 +3518,7 @@ void	CCodeGeneratorPSP::GenerateOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 		HiIsDone = true;
 	}
 
-	if (mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
+	if (HiIsDone & mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
 	{
 		SetRegister(rd, 0, mRegisterCache.GetKnownValue(rs, 0)._u32 | mRegisterCache.GetKnownValue(rt, 0)._u32);
 		return;
@@ -3072,7 +3533,7 @@ void	CCodeGeneratorPSP::GenerateOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 			HiIsDone = true;
 		}
 		*/
-		if(mRegisterCache.IsKnownValue(rt, 0))
+		if(mRegisterCache.IsKnownValue(rt, 0) & mRegisterCache.IsKnownValue(rt, 1))
 		{
 			SetRegister64(rd,
 				mRegisterCache.GetKnownValue(rt, 0)._u32, mRegisterCache.GetKnownValue(rt, 1)._u32);
@@ -3100,7 +3561,7 @@ void	CCodeGeneratorPSP::GenerateOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 			HiIsDone = true;
 		}
 
-		if(mRegisterCache.IsKnownValue(rs, 0))
+		if(mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rs, 1))
 		{
 			SetRegister64(rd, mRegisterCache.GetKnownValue(rs, 0)._u32,
 				mRegisterCache.GetKnownValue(rs, 1)._u32);
@@ -3161,6 +3622,25 @@ inline void	CCodeGeneratorPSP::GenerateXOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 {
 	//gGPR[ op_code.rd ]._u64 = gGPR[ op_code.rs ]._u64 ^ gGPR[ op_code.rt ]._u64;
 
+	if( !N64Reg_DontNeedSign( rd ) && IsHiSignExtended( rs ) && IsHiSignExtended( rt ) )
+	{
+		// Then so is the result
+		if( mRegisterCache.IsKnownValue( rs, 0 ) & mRegisterCache.IsKnownValue( rt, 0 ) )
+		{
+			SetRegister32s( rd, mRegisterCache.GetKnownValue( rs, 0 )._s32 ^ mRegisterCache.GetKnownValue( rt, 0 )._s32 );
+			return;
+		}
+
+		const bool	hi_clear( (mRegisterCache.IsKnownValue( rs, 1 ) && mRegisterCache.GetKnownValue( rs, 1 )._u32 == 0) && (mRegisterCache.IsKnownValue( rt, 1 ) && mRegisterCache.GetKnownValue( rt, 1 )._u32 == 0) );
+		EPspReg	reg_d( GetRegisterNoLoadLo( rd, PspReg_V0 ) );
+		EPspReg	reg_a( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
+		EPspReg	reg_b( GetRegisterAndLoadLo( rt, PspReg_A0 ) );
+		XOR( reg_d, reg_a, reg_b );
+		UpdateRegister( rd, reg_d, hi_clear ? URO_HI_CLEAR : URO_HI_SIGN_EXTEND );
+		return;
+	}
+	if( (rd == rs) | (rd == rt) )	ResolvePendingHi( rd );		// The lower word is replaced first
+
 	bool HiIsDone = false;
 
 	if (mRegisterCache.IsKnownValue(rs, 1) & mRegisterCache.IsKnownValue(rt, 1))
@@ -3183,7 +3663,7 @@ inline void	CCodeGeneratorPSP::GenerateXOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 		HiIsDone = true;
 	}
 
-	if (mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
+	if (HiIsDone & mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
 	{
 		SetRegister(rd, 0, mRegisterCache.GetKnownValue(rs, 0)._u32 ^ mRegisterCache.GetKnownValue(rt, 0)._u32);
 		return;
@@ -3212,6 +3692,25 @@ inline void	CCodeGeneratorPSP::GenerateNOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 {
 	//gGPR[ op_code.rd ]._u64 = ~(gGPR[ op_code.rs ]._u64 | gGPR[ op_code.rt ]._u64);
 
+	if( !N64Reg_DontNeedSign( rd ) && IsHiSignExtended( rs ) && IsHiSignExtended( rt ) )
+	{
+		// Then so is the result
+		if( mRegisterCache.IsKnownValue( rs, 0 ) & mRegisterCache.IsKnownValue( rt, 0 ) )
+		{
+			SetRegister32s( rd, ~(mRegisterCache.GetKnownValue( rs, 0 )._s32 | mRegisterCache.GetKnownValue( rt, 0 )._s32) );
+			return;
+		}
+
+		const bool	hi_clear( false );
+		EPspReg	reg_d( GetRegisterNoLoadLo( rd, PspReg_V0 ) );
+		EPspReg	reg_a( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
+		EPspReg	reg_b( GetRegisterAndLoadLo( rt, PspReg_A0 ) );
+		NOR( reg_d, reg_a, reg_b );
+		UpdateRegister( rd, reg_d, hi_clear ? URO_HI_CLEAR : URO_HI_SIGN_EXTEND );
+		return;
+	}
+	if( (rd == rs) | (rd == rt) )	ResolvePendingHi( rd );		// The lower word is replaced first
+
 	bool HiIsDone = false;
 
 	if (mRegisterCache.IsKnownValue(rs, 1) & mRegisterCache.IsKnownValue(rt, 1))
@@ -3220,7 +3719,7 @@ inline void	CCodeGeneratorPSP::GenerateNOR( EN64Reg rd, EN64Reg rs, EN64Reg rt )
 		HiIsDone = true;
 	}
 
-	if (mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
+	if (HiIsDone & mRegisterCache.IsKnownValue(rs, 0) & mRegisterCache.IsKnownValue(rt, 0))
 	{
 		SetRegister(rd, 0, ~(mRegisterCache.GetKnownValue(rs, 0)._u32 | mRegisterCache.GetKnownValue(rt, 0)._u32) );
 		return;
@@ -3417,7 +3916,7 @@ inline void	CCodeGeneratorPSP::GenerateORI( EN64Reg rt, EN64Reg rs, u16 immediat
 			// If we're oring again 0, then we're just setting a constant value
 			SetRegister64( rt, immediate, 0 );
 	}
-	else if(mRegisterCache.IsKnownValue( rs, 0 ))
+	else if(mRegisterCache.IsKnownValue( rs, 0 ) & mRegisterCache.IsKnownValue( rs, 1 ))
 	{
 		s32		known_value_lo( mRegisterCache.GetKnownValue( rs, 0 )._u32 | (u32)immediate );
 		s32		known_value_hi( mRegisterCache.GetKnownValue( rs, 1 )._u32 );
@@ -3429,9 +3928,14 @@ inline void	CCodeGeneratorPSP::GenerateORI( EN64Reg rt, EN64Reg rs, u16 immediat
 		EPspReg dst_reg( GetRegisterNoLoadLo( rt, PspReg_V0 ) );
 		EPspReg	src_reg( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 		ORI( dst_reg, src_reg, immediate );
+		if( (rt != rs) && !N64Reg_DontNeedSign( rt ) && IsHiSignExtended( rs ) )
+		{
+			UpdateRegister( rt, dst_reg, URO_HI_SIGN_EXTEND );		// The immediate can't change the sign
+			return;
+		}
 		StoreRegisterLo( rt, dst_reg );
 
-#ifdef ENABLE_64BIT	//This is out of spec but seems we can always ignore copying the hi part
+#if 1	// The upper word must follow: BLTZ/BLEZ/BEQ and friends test all 64 bits
 		// If the source/dest regs are different we need to copy the high bits across
 		if(rt != rs)
 		{
@@ -3450,7 +3954,7 @@ inline void	CCodeGeneratorPSP::GenerateXORI( EN64Reg rt, EN64Reg rs, u16 immedia
 {
 	//gGPR[op_code.rt]._u64 = gGPR[op_code.rs]._u64 ^ (u64)(u16)op_code.immediate;
 
-	if(mRegisterCache.IsKnownValue( rs, 0 ))
+	if(mRegisterCache.IsKnownValue( rs, 0 ) & mRegisterCache.IsKnownValue( rs, 1 ))
 	{
 		s32		known_value_lo( mRegisterCache.GetKnownValue( rs, 0 )._u32 ^ (u32)immediate );
 		s32		known_value_hi( mRegisterCache.GetKnownValue( rs, 1 )._u32 );
@@ -3462,9 +3966,14 @@ inline void	CCodeGeneratorPSP::GenerateXORI( EN64Reg rt, EN64Reg rs, u16 immedia
 		EPspReg dst_reg( GetRegisterNoLoadLo( rt, PspReg_V0 ) );
 		EPspReg	src_reg( GetRegisterAndLoadLo( rs, PspReg_A0 ) );
 		XORI( dst_reg, src_reg, immediate );
+		if( (rt != rs) && !N64Reg_DontNeedSign( rt ) && IsHiSignExtended( rs ) )
+		{
+			UpdateRegister( rt, dst_reg, URO_HI_SIGN_EXTEND );		// The immediate can't change the sign
+			return;
+		}
 		StoreRegisterLo( rt, dst_reg );
 
-#ifdef ENABLE_64BIT	//This is out of spec but seems we can always ignore copying the hi part
+#if 1	// The upper word must follow: BLTZ/BLEZ/BEQ and friends test all 64 bits
 		// If the source/dest regs are different we need to copy the high bits across
 		// (if they are the same, we're xoring 0 to the top half which is essentially a NOP)
 		if(rt != rs)
@@ -3853,7 +4362,7 @@ inline void	CCodeGeneratorPSP::GenerateLH( u32 address, bool set_branch_delay, E
 {
 	EPspReg	reg_dst( GetRegisterNoLoadLo( rt, PspReg_V0 ) );	// Use V0 to avoid copying return value if reg is not cached
 
-	GenerateLoad( address, reg_dst, base, offset, OP_LH, 2, set_branch_delay ? ReadBitsDirect_s16 : ReadBitsDirect_s16 );	// NB this fills the whole of reg_dst
+	GenerateLoad( address, reg_dst, base, offset, OP_LH, 2, set_branch_delay ? ReadBitsDirectBD_s16 : ReadBitsDirect_s16 );	// NB this fills the whole of reg_dst
 
 	UpdateRegister( rt, reg_dst, URO_HI_SIGN_EXTEND );
 }
@@ -3911,6 +4420,7 @@ inline void	CCodeGeneratorPSP::GenerateLD( u32 address, bool set_branch_delay, E
 
 inline void	CCodeGeneratorPSP::GenerateLWC1( u32 address, bool set_branch_delay, u32 ft, EN64Reg base, s32 offset )
 {
+	ExpandSimDouble( ft );
 	EN64FloatReg	n64_ft = EN64FloatReg( ft );
 	EPspFloatReg	psp_ft = EPspFloatReg( n64_ft );// 1:1 Mapping
 
@@ -4128,10 +4638,44 @@ inline void	CCodeGeneratorPSP::GenerateMFC1( EN64Reg rt, u32 fs )
 
 //
 
+// Before a write to the upper half of a double. GetSimFloatRegisterAndLoad turns a double into a simulated one even
+// if it is only read, and games know what the lower half of theirs was: Ridge Racer 64 compares with 0.0, then
+// makes 2^32 by writing the upper half alone. So give the lower half its value back. Uses V0 and A0.
+void	CCodeGeneratorPSP::ExpandSimDouble( u32 fs )
+{
+	if( ( fs & 1 ) == 0 || !NativeFPRPairs() )	return;
+
+	const EN64FloatReg	n64_lo = EN64FloatReg( fs - 1 );
+	const EN64FloatReg	n64_hi = EN64FloatReg( fs );
+	const bool			lo_valid( mRegisterCache.IsFPValid( n64_lo ) );
+	const bool			known( lo_valid && mRegisterCache.IsFPSim( n64_lo ) );
+
+	CJumpLocation		skip;
+	if( !known )
+	{
+		if( lo_valid )	MFC1( PspReg_V0, EPspFloatReg( n64_lo ) );
+		else			GetVar( PspReg_V0, &gCPUState.FPU[ n64_lo ]._u32 );
+		LoadConstant( PspReg_A0, SIMULATESIG );
+		skip = BNE( PspReg_V0, PspReg_A0, CCodeLabel( nullptr ), true );
+	}
+	if( mRegisterCache.IsFPValid( n64_hi ) )	MFC1( PspReg_V0, EPspFloatReg( n64_hi ) );
+	else										GetVar( PspReg_V0, &gCPUState.FPU[ n64_hi ]._u32 );
+	SLL( PspReg_V0, PspReg_V0, 29 );		// The lower word of the same number as a real double
+	if( lo_valid )	MTC1( EPspFloatReg( n64_lo ), PspReg_V0 );
+	else			SetVar( &gCPUState.FPU[ n64_lo ]._u32, PspReg_V0 );
+	if( !known )	PatchJumpLong( skip, GetAssemblyBuffer()->GetLabel() );
+
+	if( lo_valid )	UpdateFloatRegister( n64_lo );
+}
+
+
+//
+
 inline void	CCodeGeneratorPSP::GenerateMTC1( u32 fs, EN64Reg rt )
 {
 	//gCPUState.FPU[fs]._s32_0 = gGPR[ op_code.rt ]._s32_0;
 
+	ExpandSimDouble( fs );
 	EPspReg			psp_rt( GetRegisterAndLoadLo( rt, PspReg_V0 ) );
 	EN64FloatReg	n64_fs = EN64FloatReg( fs );
 	EPspFloatReg	psp_fs = EPspFloatReg( n64_fs );//1:1 Mapping
@@ -4150,11 +4694,7 @@ inline void	CCodeGeneratorPSP::GenerateCFC1( EN64Reg rt, u32 fs )
 		EPspReg			reg_dst( GetRegisterNoLoadLo( rt, PspReg_V0 ) );
 
 		GetVar( reg_dst, &gCPUState.FPUControl[ fs ]._u32 );
-#ifdef ENABLE_64BIT
 		UpdateRegister( rt, reg_dst, URO_HI_SIGN_EXTEND );
-#else
-		StoreRegisterLo( rt, reg_dst );
-#endif
 	}
 }
 
@@ -4176,8 +4716,7 @@ void	CCodeGeneratorPSP::GenerateCTC1( u32 fs, EN64Reg rt )
 	//EPspReg			psp_rt_hi( GetRegisterAndLoadHi( rt, PspReg_V0 ) );
 	//SetVar( &gCPUState.FPUControl[ fs ]._u32_1, psp_rt_hi );
 
-	//XXXX TODO:
-	// Change the rounding mode
+	// CVT.W reads the rounding mode from here (ConvertFloatToWord). Other operations still round to nearest.
 }
 
 
@@ -4245,7 +4784,7 @@ inline void	CCodeGeneratorPSP::GenerateBLEZ( EN64Reg rs, const SBranchDetails * 
 	#endif
 	// Test the whole 64-bit register: (hi | (lo != 0)) has the same sign and zeroness
 	EPspReg		reg_a( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
-	if( !N64Reg_DontNeedSign( rs ) )
+	if( !N64Reg_DontNeedSign( rs ) && !IsHiSignExtended( rs ) )
 	{
 		EPspReg		reg_hi( GetRegisterAndLoadHi( rs, PspReg_V1 ) );
 		SLTU( PspReg_A0, PspReg_R0, reg_a );
@@ -4274,7 +4813,7 @@ inline void	CCodeGeneratorPSP::GenerateBGTZ( EN64Reg rs, const SBranchDetails * 
 	#endif
 	// Test the whole 64-bit register: (hi | (lo != 0)) has the same sign and zeroness
 	EPspReg		reg_a( GetRegisterAndLoadLo( rs, PspReg_V0 ) );
-	if( !N64Reg_DontNeedSign( rs ) )
+	if( !N64Reg_DontNeedSign( rs ) && !IsHiSignExtended( rs ) )
 	{
 		EPspReg		reg_hi( GetRegisterAndLoadHi( rs, PspReg_V1 ) );
 		SLTU( PspReg_A0, PspReg_R0, reg_a );
@@ -4305,7 +4844,7 @@ inline void	CCodeGeneratorPSP::GenerateBLTZ( EN64Reg rs, const SBranchDetails * 
 	// discriminant with DMULT/DSUB and tests it with BLTZ; the low word alone sent a negative
 	// value to SQRT.S, a Floating-Point exception stopped a thread and the intro froze).
 	// gp/sp don't keep their high word up to date (N64Reg_DontNeedSign): use the low word.
-	EPspReg		reg_a( N64Reg_DontNeedSign( rs ) ? GetRegisterAndLoadLo( rs, PspReg_V0 ) : GetRegisterAndLoadHi( rs, PspReg_V0 ) );
+	EPspReg		reg_a( (N64Reg_DontNeedSign( rs ) || IsHiSignExtended( rs )) ? GetRegisterAndLoadLo( rs, PspReg_V0 ) : GetRegisterAndLoadHi( rs, PspReg_V0 ) );
 
 	if( p_branch->ConditionalBranchTaken )
 	{
@@ -4328,7 +4867,7 @@ inline void	CCodeGeneratorPSP::GenerateBGEZ( EN64Reg rs, const SBranchDetails * 
 	DAEDALUS_ASSERT( p_branch->Direct, "Indirect branch for BGEZ?" );
 	#endif
 	// 64-bit sign test, see GenerateBLTZ
-	EPspReg		reg_a( N64Reg_DontNeedSign( rs ) ? GetRegisterAndLoadLo( rs, PspReg_V0 ) : GetRegisterAndLoadHi( rs, PspReg_V0 ) );
+	EPspReg		reg_a( (N64Reg_DontNeedSign( rs ) || IsHiSignExtended( rs )) ? GetRegisterAndLoadLo( rs, PspReg_V0 ) : GetRegisterAndLoadHi( rs, PspReg_V0 ) );
 
 	if( p_branch->ConditionalBranchTaken )
 	{
@@ -4625,6 +5164,36 @@ inline void	CCodeGeneratorPSP::GenerateTRUNC_W_D_Sim( u32 fd, u32 fs )
 }
 
 
+// CVT.W rounds as FCR31.RM says. Compiled (unsigned) casts depend on it: they switch RM to
+// truncate, use CVT.W and switch back. Always rounding to nearest made Bomberman 64 index past
+// a table and follow a garbage pointer. The PSP's own rounding mode is left alone.
+// Each BEQL runs its delay slot only if taken, so exactly one conversion is done (fd can be fs).
+
+void	CCodeGeneratorPSP::ConvertFloatToWord( EPspFloatReg psp_fd, EPspFloatReg psp_fs )
+{
+	GetVar( PspReg_V0, &gCPUState.FPUControl[ 31 ]._u32 );
+	ANDI( PspReg_V0, PspReg_V0, FPCSR_RM_MASK );
+
+	CJumpLocation	nearest( BEQL( PspReg_V0, PspReg_R0, CCodeLabel( nullptr ), false ) );
+	CVT_W_S( psp_fd, psp_fs );
+
+	ORI( PspReg_V1, PspReg_R0, FPCSR_RM_RZ );
+	CJumpLocation	zero( BEQL( PspReg_V0, PspReg_V1, CCodeLabel( nullptr ), false ) );
+	TRUNC_W_S( psp_fd, psp_fs );
+
+	ORI( PspReg_V1, PspReg_R0, FPCSR_RM_RP );
+	CJumpLocation	up( BEQL( PspReg_V0, PspReg_V1, CCodeLabel( nullptr ), false ) );
+	CEIL_W_S( psp_fd, psp_fs );
+
+	FLOOR_W_S( psp_fd, psp_fs );
+
+	CCodeLabel		done( GetAssemblyBuffer()->GetLabel() );
+	PatchJumpLong( nearest, done );
+	PatchJumpLong( zero, done );
+	PatchJumpLong( up, done );
+}
+
+
 //Convert Double to s32
 
 inline void	CCodeGeneratorPSP::GenerateCVT_W_D_Sim( u32 fd, u32 fs )
@@ -4637,7 +5206,7 @@ inline void	CCodeGeneratorPSP::GenerateCVT_W_D_Sim( u32 fd, u32 fs )
 	EPspFloatReg	psp_fs( GetSimFloatRegisterAndLoad( n64_fs ) );
 
 	//Use float now instead of double :)
-	CVT_W_S( psp_fd_sig, psp_fs );
+	ConvertFloatToWord( psp_fd_sig, psp_fs );
 
 	UpdateFloatRegister( n64_fd );
 }
@@ -4896,9 +5465,7 @@ inline void	CCodeGeneratorPSP::GenerateCVT_W_S( u32 fd, u32 fs )
 	EPspFloatReg	psp_fd = EPspFloatReg( n64_fd );
 	EPspFloatReg	psp_fs( GetFloatRegisterAndLoad( n64_fs ) );
 
-	//SET_ROUND_MODE( gRoundingMode );		//XXXX Is this needed?
-
-	CVT_W_S( psp_fd, psp_fs );
+	ConvertFloatToWord( psp_fd, psp_fs );
 
 	UpdateFloatRegister( n64_fd );
 }

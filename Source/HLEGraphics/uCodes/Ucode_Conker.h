@@ -65,6 +65,8 @@ void DLParser_Vtx_Conker( MicroCodeCommand command )
 //*****************************************************************************
 void DLParser_Tri1_Conker( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 
 	// While the next command pair is Tri1, add vertices
 	u32 pc = gDlistStack.address[gDlistStackPointer];
@@ -114,6 +116,8 @@ void DLParser_Tri1_Conker( MicroCodeCommand command )
 //*****************************************************************************
 void DLParser_Tri2_Conker( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 
 	u32 pc = gDlistStack.address[gDlistStackPointer];
 	u32 * pCmdBase = (u32 *)(g_pu8RamBase + pc);
@@ -169,6 +173,8 @@ void DLParser_Tri2_Conker( MicroCodeCommand command )
 //*****************************************************************************
 void DLParser_Tri4_Conker( MicroCodeCommand command )
 {
+	GFX_SCOPE( GFX_TRI );
+	GFX_COUNT( GFXN_TRI_RUNS, 1 );
 	u32 pc = gDlistStack.address[gDlistStackPointer];		// This points to the next instruction
 
 	// If this is true then just skip the whole list of tris //Corn

@@ -48,6 +48,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 #include "Dialogs.h"
 #include "UITheme.h"
 #include "RomFile/RomFile.h"
+#include "Utility/Paths.h"
 
 namespace
 {
@@ -170,12 +171,13 @@ class IRomSelectorComponent : public CRomSelectorComponent
 {
 	public:
 
-		IRomSelectorComponent( CUIContext * p_context, std::function<void(const char*)> on_rom_selected );
+		IRomSelectorComponent( CUIContext * p_context, std::function<void(const char*)> on_play, std::function<void(const char*)> on_options );
 		~IRomSelectorComponent();
 
 		// CUIComponent
 		virtual void				Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons );
 		virtual void				Render();
+		virtual std::vector<UITheme::Hint>	GetHints() const;
 
 	private:
 				void				UpdateROMList();
@@ -190,7 +192,8 @@ class IRomSelectorComponent : public CRomSelectorComponent
 				void				DrawInfoText( CUIContext * p_context, s32 y, const char * field_txt, const char * value_txt );
 
 	private:
-		std::function<void(const char*)> mOnRomSelected;
+		std::function<void(const char*)> mOnPlay;
+		std::function<void(const char*)> mOnOptions;
 		std::vector<SRomInfo*>		mRomsList;
 		std::map< ECategory, u32> 	mRomCategoryMap;
 		u32							mFirstVisible;			// first row shown in the list
@@ -205,6 +208,7 @@ class IRomSelectorComponent : public CRomSelectorComponent
 		float						mPreviewLoadedTime;		// How long the preview has been loaded (so we can fade in)
 		float						mTimeSinceScroll;		
 
+		std::string					mSavedGame;				// "Yes"/"No" for the previewed game
 		float						mLetterTime;			// time left to show the A-Z jump overlay
 };
 
@@ -215,17 +219,18 @@ CRomSelectorComponent::CRomSelectorComponent( CUIContext * p_context )
 CRomSelectorComponent::~CRomSelectorComponent() {}
 
 
-CRomSelectorComponent *	CRomSelectorComponent::Create( CUIContext * p_context, std::function<void(const char*)> on_rom_selected )
+CRomSelectorComponent *	CRomSelectorComponent::Create( CUIContext * p_context, std::function<void(const char*)> on_play, std::function<void(const char*)> on_options )
 {
-	return new IRomSelectorComponent( p_context, on_rom_selected );
+	return new IRomSelectorComponent( p_context, on_play, on_options );
 }
 
-IRomSelectorComponent::IRomSelectorComponent( CUIContext * p_context, std::function<void(const char*)> on_rom_selected )
+IRomSelectorComponent::IRomSelectorComponent( CUIContext * p_context, std::function<void(const char*)> on_play, std::function<void(const char*)> on_options )
 :	CRomSelectorComponent( p_context )
-,	mOnRomSelected( std::move(on_rom_selected) )
-//,	mCurrentSelection( 0 )
+,	mOnPlay( std::move(on_play) )
+,	mOnOptions( std::move(on_options) )
 ,	mFirstVisible( 0 )
 ,	mSelectionAccumulator( 0 )
+,	mDisplayFilenames( false )
 ,	mpPreviewTexture( nullptr )
 ,	mPreviewIdx( static_cast<u32>(-1) )
 ,	mPreviewLoadedTime( 0.0f )
@@ -276,7 +281,7 @@ void	IRomSelectorComponent::AddRomDirectory(const std::filesystem::path &p_roms_
 			if (rom_filename.string().starts_with("._"))
 				continue;
 			
-				if(std::find(valid_extensions.begin(), valid_extensions.end(), rom_filename.extension()) != valid_extensions.end())
+				if(ROM_HasValidExtension(rom_filename))
 			{
 				auto p_rom_info = new SRomInfo(entry);
 				roms.emplace_back( p_rom_info);
@@ -341,29 +346,52 @@ void IRomSelectorComponent::DrawInfoText(  CUIContext * p_context, s32 y, const 
 	p_context->DrawTextScale( UITheme::kPanelX + UITheme::kPanelW - w, y, UITheme::kSmallScale, value_txt, UITheme::Value() );
 }
 
+// Battery save written by an earlier session (Save.cpp names it after the ROM file)
+static bool HasSavedGame( const SRomInfo & info )
+{
+	const char * ext = nullptr;
+	switch( info.mSettings.SaveType )
+	{
+	case SAVE_TYPE_EEP4K:
+	case SAVE_TYPE_EEP16K:	ext = ".sav"; break;
+	case SAVE_TYPE_SRAM:	ext = ".sra"; break;
+	case SAVE_TYPE_FLASH:	ext = ".fla"; break;
+	default:				return false;
+	}
+	std::filesystem::path save = setBasePath( "SaveGames" ) / info.mFilename.filename();
+	save.replace_extension( ext );
+	std::error_code ec;
+	return std::filesystem::exists( save, ec );
+}
+
 void IRomSelectorComponent::RenderPreview()
 {
+	if( mCurrentSelection >= mRomsList.size() )
+		return;
+
 	u8 alpha = 255;
 	if( mPreviewLoadedTime < PREVIEW_FADE_TIME )
 	{
 		alpha = u8( mPreviewLoadedTime * 255.f / PREVIEW_FADE_TIME );
 	}
-	UITheme::DrawPreviewBox( mpContext, mpPreviewTexture, alpha, mCurrentSelection < mRomsList.size() ? "No preview" : "" );
-
-	if( mCurrentSelection >= mRomsList.size() )
-		return;
+	UITheme::DrawPreviewBox( mpContext, mpPreviewTexture, alpha, "No preview" );
 
 	const auto * p_rominfo = mRomsList[ mCurrentSelection ];
-	const s32 line_h = s32( mpContext->GetFontHeight() * UITheme::kSmallScale ) + 2 * multipler;
+	const s32 line_h = s32( mpContext->GetFontHeight() * UITheme::kSmallScale ) + 3 * multipler;
 	s32 y = UITheme::kContentTop + UITheme::kPanelImageH + line_h + 4 * multipler;
 
-	char rom_size[ 16 ];
-	snprintf( rom_size, sizeof( rom_size ), "%u MB", unsigned( p_rominfo->mRomSize / (1024 * 1024) ) );
-	DrawInfoText( mpContext, y, "Boot", ROM_GetCicName( p_rominfo->mCicType ) );						y += line_h;
-	DrawInfoText( mpContext, y, "Country", ROM_GetCountryNameFromID( p_rominfo->mRomID.CountryID ) );	y += line_h;
-	DrawInfoText( mpContext, y, "Size", rom_size );														y += line_h;
-	DrawInfoText( mpContext, y, "Save", ROM_GetSaveTypeName( p_rominfo->mSettings.SaveType ) );			y += line_h;
-	DrawInfoText( mpContext, y, "Expansion Pak", ROM_GetExpansionPakUsageName( p_rominfo->mSettings.ExpansionPakUsage ) );
+	char text[ 32 ];
+	snprintf( text, sizeof( text ), "%u of %u", unsigned( mCurrentSelection + 1 ), unsigned( mRomsList.size() ) );
+	DrawInfoText( mpContext, y, "Game", text );															y += line_h;
+	snprintf( text, sizeof( text ), "%u MB", unsigned( p_rominfo->mRomSize / (1024 * 1024) ) );
+	DrawInfoText( mpContext, y, "Size", text );															y += line_h;
+	DrawInfoText( mpContext, y, "Region", ROM_GetCountryNameFromID( p_rominfo->mRomID.CountryID ) );	y += line_h;
+	// Read from the Memory Stick with the preview, so blank while scrolling
+	DrawInfoText( mpContext, y, "Saved game", mPreviewIdx == mCurrentSelection ? mSavedGame.c_str() : "" );	y += line_h;
+	if( p_rominfo->mSettings.ExpansionPakUsage != PAK_STATUS_UNKNOWN )
+	{
+		DrawInfoText( mpContext, y, "Expansion Pak", ROM_GetExpansionPakUsageName( p_rominfo->mSettings.ExpansionPakUsage ) );
+	}
 }
 
 void IRomSelectorComponent::RenderRomList()
@@ -388,8 +416,8 @@ void IRomSelectorComponent::RenderRomList()
 		}
 
 		const SRomInfo * p_rominfo = mRomsList[ i ];
-		const std::string & name = mDisplayFilenames ? p_rominfo->mFilename.filename().string() : p_rominfo->mSettings.GameName;
-		mpContext->DrawText( UITheme::kMarginX, y + UITheme::kRowH - 5 * multipler, name, selected ? UITheme::TextSelected() : UITheme::Text() );
+		const std::string name = mDisplayFilenames ? p_rominfo->mFilename.filename().string() : p_rominfo->mSettings.GameName;
+		mpContext->DrawText( UITheme::kMarginX, y + UITheme::kRowH - 5 * multipler, UITheme::FitText( mpContext, name, text_right - UITheme::kMarginX ), selected ? UITheme::TextSelected() : UITheme::Text() );
 	}
 
 #ifdef DAEDALUS_PSP
@@ -423,11 +451,12 @@ void IRomSelectorComponent::Render()
 
 	if( mRomsList.empty() )
 	{
-		s32 y = kListTop;
-		for( const auto & line : gNoRomsText )
+		mpContext->DrawText( UITheme::kMarginX, kListTop + UITheme::kRowH, gNoRomsText[ 0 ], UITheme::TextSelected() );
+		s32 y = kListTop + UITheme::kRowH + 6 * multipler;
+		for( u32 i = 1; i < std::size( gNoRomsText ); ++i )
 		{
-			y += mpContext->DrawTextArea( UITheme::kMarginX, y, SCREEN_WIDTH - 2 * UITheme::kMarginX, kListBottom - y, line, UITheme::Text(), VA_TOP );
-			y += 4 * multipler;
+			y += mpContext->DrawTextArea( UITheme::kMarginX, y, SCREEN_WIDTH - 2 * UITheme::kMarginX, kListBottom - y, gNoRomsText[ i ], UITheme::TextDim(), VA_TOP );
+			y += 6 * multipler;
 		}
 		return;
 	}
@@ -435,6 +464,14 @@ void IRomSelectorComponent::Render()
 	RenderRomList();
 	RenderPreview();
 	RenderCategoryList();
+}
+
+std::vector<UITheme::Hint> IRomSelectorComponent::GetHints() const
+{
+	if( mRomsList.empty() )
+		return {};
+	return { { UITheme::G_CROSS, "Play" }, { UITheme::G_TRIANGLE, "Options" }, { UITheme::G_SQUARE, "File name" },
+			 { UITheme::G_DPAD_LR, "A-Z" }, { UITheme::G_SELECT, "Delete" } };
 }
 
 void	IRomSelectorComponent::Update( float elapsed_time, const glm::vec2 & stick, u32 old_buttons, u32 new_buttons )
@@ -456,7 +493,7 @@ void	IRomSelectorComponent::Update( float elapsed_time, const glm::vec2 & stick,
 	auto current_category =  GetCurrentCategory();
 	u32	initial_selection = mCurrentSelection;
 
-	mDisplayFilenames = (new_buttons & PSP_CTRL_TRIANGLE) != 0;
+	mDisplayFilenames = (new_buttons & PSP_CTRL_SQUARE) != 0;
 
 	if(old_buttons != new_buttons && !mRomsList.empty())
 	{
@@ -512,10 +549,15 @@ void	IRomSelectorComponent::Update( float elapsed_time, const glm::vec2 & stick,
 			if(mCurrentSelection < mRomsList.size())
 			{
 				mSelectedRom = mRomsList[ mCurrentSelection ]->mFilename.string();
-				if(mOnRomSelected != NULL)
-				{
-					mOnRomSelected( mSelectedRom.data() );
-				}
+				mOnPlay( mSelectedRom.c_str() );
+			}
+		}
+		else if(pressed & PSP_CTRL_TRIANGLE)
+		{
+			if(mCurrentSelection < mRomsList.size())
+			{
+				mSelectedRom = mRomsList[ mCurrentSelection ]->mFilename.string();
+				mOnOptions( mSelectedRom.c_str() );
 			}
 		}
 		else if(pressed & PSP_CTRL_SELECT)
@@ -584,6 +626,7 @@ void	IRomSelectorComponent::Update( float elapsed_time, const glm::vec2 & stick,
 			mpPreviewTexture = nullptr;
 			mPreviewLoadedTime = 0.0f;
 			mPreviewIdx = mCurrentSelection;
+			mSavedGame = HasSavedGame( *mRomsList[ mCurrentSelection ] ) ? "Yes" : "No";
 
 			if( !mRomsList[ mCurrentSelection ]->mSettings.Preview.empty() )
 			{

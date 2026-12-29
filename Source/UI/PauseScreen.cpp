@@ -48,28 +48,21 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 namespace {
 	enum EMenuOption
 	{
-		MO_GLOBAL_SETTINGS = 0,
-		MO_PAUSE_OPTIONS,
+		MO_PAUSE_OPTIONS = 0,
+		MO_GLOBAL_SETTINGS,
 		MO_ABOUT,
 		NUM_MENU_OPTIONS,
 	};
 
-	const EMenuOption	MO_FIRST_OPTION [[maybe_unused]]= MO_GLOBAL_SETTINGS;
+	const EMenuOption	MO_FIRST_OPTION [[maybe_unused]]= MO_PAUSE_OPTIONS;
 	const EMenuOption	MO_LAST_OPTION  [[maybe_unused]] = MO_ABOUT;
 
 	const char * const	gMenuOptionNames[ NUM_MENU_OPTIONS ] =
 	{
-		"Settings",
 		"Game",
+		"Settings",
 		"About",
 	};
-
-	const UITheme::Hint gSettingsHints[] = {
-		{ UITheme::G_DPAD_LR, "Change" }, { UITheme::G_CROSS, "Select" }, { UITheme::G_SELECT, "Resume" }, { UITheme::G_LR, "Tabs" } };
-	const UITheme::Hint gGameHints[] = {
-		{ UITheme::G_CROSS, "Select" }, { UITheme::G_CIRCLE, "Resume" }, { UITheme::G_LR, "Tabs" } };
-	const UITheme::Hint gAboutHints[] = {
-		{ UITheme::G_SELECT, "Resume" }, { UITheme::G_LR, "Tabs" } };
 }
 
 class IPauseScreen : public CPauseScreen, public CUIScreen
@@ -202,12 +195,12 @@ void	IPauseScreen::Update( float elapsed_time, const glm::vec2 & stick, u32 old_
 
 	if(old_buttons != new_buttons)
 	{
-		if(new_buttons & PSP_CTRL_LTRIGGER)
+		if(new_buttons & ~old_buttons & PSP_CTRL_LTRIGGER)
 		{
 			mCurrentOption = GetPreviousValidOption();
 			new_buttons &= ~PSP_CTRL_LTRIGGER;
 		}
-		if(new_buttons & PSP_CTRL_RTRIGGER)
+		if(new_buttons & ~old_buttons & PSP_CTRL_RTRIGGER)
 		{
 			mCurrentOption = GetNextValidOption();
 			new_buttons &= ~PSP_CTRL_RTRIGGER;
@@ -217,7 +210,7 @@ void	IPauseScreen::Update( float elapsed_time, const glm::vec2 & stick, u32 old_
 			button_released = true;
 			new_buttons &= ~PSP_CTRL_SELECT;
 		}
-		if( mCurrentOption == MO_PAUSE_OPTIONS && (new_buttons & PSP_CTRL_CIRCLE) && !(old_buttons & PSP_CTRL_CIRCLE) )
+		if( (new_buttons & PSP_CTRL_CIRCLE) && !(old_buttons & PSP_CTRL_CIRCLE) )
 		{
 			OnResume();
 			return;
@@ -235,15 +228,12 @@ void	IPauseScreen::Render()
 	mpContext->SetFontStyle( CUIContext::FS_REGULAR );
 	mOptionComponents[ mCurrentOption ]->Render();
 
-	UITheme::DrawTabHeader( mpContext, gMenuOptionNames, nullptr, NUM_MENU_OPTIONS, mCurrentOption );
+	UITheme::DrawTabHeader( mpContext, gMenuOptionNames, NUM_MENU_OPTIONS, mCurrentOption );
 
-	switch( mCurrentOption )
-	{
-	case MO_GLOBAL_SETTINGS:	UITheme::DrawFooter( mpContext, gSettingsHints, std::size( gSettingsHints ) );	break;
-	case MO_PAUSE_OPTIONS:		UITheme::DrawFooter( mpContext, gGameHints, std::size( gGameHints ) );			break;
-	case MO_ABOUT:				UITheme::DrawFooter( mpContext, gAboutHints, std::size( gAboutHints ) );		break;
-	default:					break;
-	}
+	std::vector<UITheme::Hint> hints = mOptionComponents[ mCurrentOption ]->GetHints();
+	hints.push_back( { UITheme::G_CIRCLE, "Resume" } );
+	hints.push_back( { UITheme::G_LR, "Tabs" } );
+	UITheme::DrawFooter( mpContext, hints );
 }
 
 void	IPauseScreen::Run()

@@ -24,6 +24,7 @@ Foundation, Inc., 59 Temple Place - Suite 330, Boston, MA  02111-1307, USA.
 
 
 #include "Core/CPU.h"
+#include "Core/Dynamo.h"
 #include "Core/Interrupt.h"
 #include "Debug/DebugLog.h"
 #include "Ultra/ultra_rcp.h"
